@@ -11,12 +11,19 @@ import (
 )
 
 // Version — uygulama sürümü (tepsi, panel ve --status çıktısında görünür).
-const Version = "0.2.1"
+// const değil: derlemede `-X main.Version=...` ile test sürümü verilebilsin.
+var Version = "0.3.0"
+
+type KV struct {
+	Name  string `json:"name"`
+	Count int    `json:"count"`
+}
 
 type Stats struct {
 	Queries int64     `json:"queries"`
 	Blocked int64     `json:"blocked"`
 	Since   time.Time `json:"since"`
+	Top     []KV      `json:"top"`
 }
 
 type App struct {
@@ -34,11 +41,22 @@ type App struct {
 	since   time.Time
 
 	platformChecked time.Time
+
+	cache *dnsCache
+	sf    *flightGroup
+	top   *topCounter
 }
 
 func NewApp() *App {
 	cfg := loadConfig()
-	a := &App{cfg: cfg, doh: newDoHClient(cfg.Upstream, cfg.Bootstrap), since: time.Now()}
+	a := &App{
+		cfg:   cfg,
+		doh:   newDoHClient(cfg.Upstream, cfg.Bootstrap),
+		since: time.Now(),
+		cache: newDNSCache(),
+		sf:    newFlightGroup(),
+		top:   newTopCounter(),
+	}
 	a.enabled, _ = platformEnabled(cfg)
 	return a
 }
@@ -46,7 +64,29 @@ func NewApp() *App {
 // ---- proxy ----
 
 func (a *App) handle(w dns.ResponseWriter, r *dns.Msg) {
-	resp, err := a.doh.exchange(r)
+	if len(r.Question) == 0 {
+		m := new(dns.Msg)
+		m.SetRcode(r, dns.RcodeFormatError)
+		_ = w.WriteMsg(m)
+		return
+	}
+	q := r.Question[0]
+
+	if cached, ok := a.cache.get(q); ok {
+		cached.Id = r.Id
+		a.count(q, cached)
+		_ = w.WriteMsg(cached)
+		return
+	}
+
+	resp, err := a.sf.Do(cacheKey(q), func() (*dns.Msg, error) {
+		m, err := a.doh.exchange(r)
+		if err != nil {
+			return nil, err
+		}
+		a.cache.put(q, m)
+		return m, nil
+	})
 	if err != nil {
 		a.mu.Lock()
 		a.lastErr = err.Error()
@@ -57,15 +97,25 @@ func (a *App) handle(w dns.ResponseWriter, r *dns.Msg) {
 		_ = w.WriteMsg(m)
 		return
 	}
-	resp.Id = r.Id
+	out := resp.Copy()
+	out.Id = r.Id
+	a.count(q, out)
+	_ = w.WriteMsg(out)
+}
+
+// count: sayaçlar + "en çok engellenen" listesi.
+func (a *App) count(q dns.Question, m *dns.Msg) {
+	blocked := isBlocked(m)
 	a.mu.Lock()
 	a.queries++
-	if isBlocked(resp) {
+	if blocked {
 		a.blocked++
 	}
 	a.lastErr = ""
 	a.mu.Unlock()
-	_ = w.WriteMsg(resp)
+	if blocked {
+		a.top.inc(q.Name)
+	}
 }
 
 // isBlocked: filtre cevabı mı? (NXDOMAIN ya da 0.0.0.0 / :: adresi)
@@ -216,8 +266,12 @@ func (a *App) IsOn() bool {
 
 func (a *App) GetStats() Stats {
 	a.mu.Lock()
-	defer a.mu.Unlock()
-	return Stats{Queries: a.queries, Blocked: a.blocked, Since: a.since}
+	s := Stats{Queries: a.queries, Blocked: a.blocked, Since: a.since}
+	a.mu.Unlock()
+	if a.top != nil {
+		s.Top = a.top.Top(10)
+	}
+	return s
 }
 
 func (a *App) Config() Config {

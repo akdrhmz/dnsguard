@@ -7,6 +7,7 @@ import (
 	"image/color"
 	"image/png"
 	"os"
+	"os/exec"
 	"strings"
 	"time"
 
@@ -74,6 +75,10 @@ func main() {
 	case "--notify-test":
 		notify("dnsguard", "bildirim testi: bu bir masaüstü bildirimi")
 		fmt.Println("bildirim gönderildi (notify-send/kdialog/zenity)")
+	case "--update":
+		runUpdate()
+	case "--check-update":
+		runCheckUpdate()
 	case "--status":
 		printStatus()
 	case "--diag":
@@ -89,8 +94,20 @@ func main() {
 	case "--settings-ui":
 		runSettingsWindow()
 	case "--daemon", "--serve":
+		if release, err := acquireLock(); err != nil {
+			fmt.Println(err)
+			return
+		} else {
+			defer release()
+		}
 		runDaemon()
 	default:
+		if release, err := acquireLock(); err != nil {
+			fmt.Println(err)
+			return
+		} else {
+			defer release()
+		}
 		runTray()
 	}
 }
@@ -383,4 +400,43 @@ func boolStr(v any, t, f string) string {
 		return t
 	}
 	return f
+}
+
+// ---- güncelleme ----
+
+func runCheckUpdate() {
+	latest, newer, err := checkUpdate()
+	if err != nil {
+		fmt.Println("kontrol edilemedi:", err)
+		return
+	}
+	if newer {
+		fmt.Printf("yeni sürüm var: %s (kurulu: v%s) — güncellemek için: dnsguard --update\n", latest, Version)
+		return
+	}
+	fmt.Printf("güncel: v%s (en son: %s)\n", Version, latest)
+}
+
+func runUpdate() {
+	msg, err := selfUpdate()
+	if err != nil {
+		fmt.Println("güncelleme hatası:", err)
+		os.Exit(1)
+	}
+	fmt.Println(msg)
+	if strings.Contains(msg, "kuruldu") {
+		// çalışan kopya eski ikiliyi kullanmaya devam eder: yeniden başlat
+		restarted := false
+		for _, unit := range []string{"dnsguard", "app-dnsguard@autostart.service"} {
+			if err := exec.Command("systemctl", "--user", "restart", unit).Run(); err == nil {
+				restarted = true
+				break
+			}
+		}
+		if restarted {
+			fmt.Println("servis yeniden başlatıldı")
+		} else {
+			fmt.Println("not: çalışan örneği elle yeniden başlatın")
+		}
+	}
 }

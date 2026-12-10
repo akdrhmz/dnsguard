@@ -29,15 +29,23 @@ Sürüm: **0.2.0**
 ## Komut satırı
 
 ```bash
-dnsguard --status     # proxy / engelleme / upstream özeti
-dnsguard --diag       # tanı: proxy cevabı, filtre, yönlendirme, sayaçlar, son hata
-dnsguard --on         # aç (tepsi yoksa arka plan sürecini kendisi başlatır)
-dnsguard --off        # kapat
+dnsguard --status        # proxy / engelleme / upstream özeti
+dnsguard --diag          # tanı: proxy cevabı, filtre, yönlendirme, sayaçlar, son hata
+dnsguard --on            # aç (tepsi yoksa arka plan sürecini kendisi başlatır)
+dnsguard --off           # kapat
 dnsguard --toggle
-dnsguard --settings   # ayar panelini tarayıcıda aç
-dnsguard --daemon     # tepsi olmadan arka planda çalış (panel + proxy)
+dnsguard --settings      # ayar penceresini aç (Linux'ta Qt)
+dnsguard --daemon        # tepsi olmadan arka planda çalış (panel + proxy)
+dnsguard --check-update  # GitHub releases'e bakar
+dnsguard --update        # yeni sürümü indirir, ikilinin yerine koyar, servisi yeniler
+dnsguard --notify-test   # masaüstü bildirim hattını doğrular
 dnsguard --version
 ```
+
+Önbellek: yanıtlar TTL süresince yerelde tutulur (en çok 1 saat), aynı sorgu için tek
+DoH isteği (singleflight). Panelde son oturumun **en çok engellenen** alan adları görünür.
+
+Tek örnek: ikinci kopya başlatılırsa kilit nedeniyle hemen çıkar.
 
 ## Kurulum — Linux
 

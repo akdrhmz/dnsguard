@@ -58,6 +58,7 @@ const settingsHTML = `<!doctype html>
   .foot{display:flex;gap:8px;flex-wrap:wrap;align-items:center}
   .foot .sp{flex:1}
   .hint{color:var(--muted);font-size:12px;margin-top:8px;min-height:16px}
+  .muted{color:var(--muted)}
   .sw{display:flex;align-items:center;gap:10px;margin:4px 0 12px}
   .switch{position:relative;width:42px;height:24px;border-radius:99px;background:var(--stroke);cursor:pointer;border:0}
   .switch::after{content:"";position:absolute;top:3px;left:3px;width:18px;height:18px;border-radius:50%;background:var(--fg);transition:.18s}
@@ -96,6 +97,14 @@ const settingsHTML = `<!doctype html>
     </div>
     <div class="hint" id="hint"></div>
     <div class="err" id="err"></div>
+  </div>
+
+  <div class="card" id="cardTop" hidden>
+    <div class="foot" style="margin-bottom:8px">
+      <b style="font-size:13px">En çok engellenen</b><span class="sp"></span>
+      <span class="hint" style="margin:0">bu oturum</span>
+    </div>
+    <ol id="topList" style="margin:0;padding-left:20px;font-size:13px;line-height:1.7"></ol>
   </div>
 
   <div class="card">
@@ -170,6 +179,11 @@ async function refresh(){
   $('#s-q').textContent = num(stats.queries);
   $('#s-b').textContent = num(stats.blocked);
   $('#s-up').textContent = uptime(stats.since);
+  const top = stats.top || [];
+  $('#cardTop').hidden = top.length === 0;
+  if (top.length) {
+    $('#topList').innerHTML = top.map(t => '<li><span>' + t.name + '</span> <span class="muted">×' + t.count + '</span></li>').join('');
+  }
   const c = st.config || {};
   for (const k in F) if (document.activeElement.id !== k) $(F[k]).value = c[k] || '';
   $('#swAuto').setAttribute('aria-checked', String(!!st.autostart));

@@ -40,4 +40,26 @@ X-GNOME-Autostart-enabled=true
 EOF
 chown "$U:$U" "$H/.config/autostart/dnsguard.desktop"
 
+# kalıcı systemd user servisi: çökerse yeniden başlar, oturumda grafik varsa tepsi modunda
+install -d -o "$U" -g "$U" "$H/.config/systemd/user"
+cat > "$H/.config/systemd/user/dnsguard.service" <<EOF
+[Unit]
+Description=dnsguard — DNS reklam engelleme
+After=graphical-session.target
+PartOf=graphical-session.target
+
+[Service]
+Type=simple
+ExecStart=/usr/local/bin/dnsguard
+Restart=on-failure
+RestartSec=3
+
+[Install]
+WantedBy=graphical-session.target
+EOF
+chown -R "$U:$U" "$H/.config/systemd/user/dnsguard.service"
+runuser -u "$U" -- systemctl --user daemon-reload 2>/dev/null || true
+runuser -u "$U" -- systemctl --user enable dnsguard.service 2>/dev/null || true
+loginctl enable-linger "$U" 2>/dev/null || true
+
 echo "Kuruldu. Başlatmak için: dnsguard &  (ya da oturumu kapat/aç)"
