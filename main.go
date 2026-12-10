@@ -1,298 +1,361 @@
 package main
 
 import (
-	"encoding/json"
+	"bytes"
 	"fmt"
-	"log"
-	"net/http"
-	"os/exec"
-	"runtime"
-	"sync"
+	"image"
+	"image/color"
+	"image/png"
+	"os"
+	"strings"
 	"time"
 
 	"github.com/getlantern/systray"
-	"github.com/miekg/dns"
 )
 
-type App struct {
-	mu      sync.Mutex
-	cfg     Config
-	doh     *dohClient
-	udp     *dns.Server
-	tcp     *dns.Server
-	running bool
-	enabled bool
-	lastErr string
+var (
+	curApp *App
+	miSt   *systray.MenuItem
+	miTog  *systray.MenuItem
+)
 
-	miStatus *systray.MenuItem
-	miToggle *systray.MenuItem
+var (
+	colGreen = color.RGBA{38, 166, 91, 255}
+	colAmber = color.RGBA{230, 160, 30, 255}
+	colGrey  = color.RGBA{150, 150, 150, 255}
+)
+
+// iconBytes: Python sürümündeki simge — renkli daire içinde beyaz kalkan.
+func iconBytes(c color.RGBA) []byte {
+	const s = 64
+	img := image.NewRGBA(image.Rect(0, 0, s, s))
+	// daire
+	cx, cy, r := 32.0, 32.0, 28.0
+	for y := 0; y < s; y++ {
+		for x := 0; x < s; x++ {
+			dx, dy := float64(x)-cx, float64(y)-cy
+			if dx*dx+dy*dy <= r*r {
+				img.Set(x, y, c)
+			}
+		}
+	}
+	white := color.RGBA{255, 255, 255, 255}
+	// kalkan gövdesi (27,26)-(37,44)
+	for y := 26; y <= 44; y++ {
+		for x := 27; x <= 37; x++ {
+			img.Set(x, y, white)
+		}
+	}
+	// kalkan başı (24,18)-(40,34) dairesi
+	hx, hy, hr := 32.0, 26.0, 8.0
+	for y := 18; y <= 34; y++ {
+		for x := 24; x <= 40; x++ {
+			dx, dy := float64(x)-hx, float64(y)-hy
+			if dx*dx+dy*dy <= hr*hr {
+				img.Set(x, y, white)
+			}
+		}
+	}
+	var buf bytes.Buffer
+	_ = png.Encode(&buf, img)
+	return buf.Bytes()
 }
 
-func NewApp() *App {
-	cfg := loadConfig()
-	return &App{cfg: cfg, doh: newDoHClient(cfg.Upstream, cfg.Bootstrap)}
+func main() {
+	arg := ""
+	if len(os.Args) > 1 {
+		arg = os.Args[1]
+	}
+	switch arg {
+	case "--version", "-v":
+		fmt.Println("dnsguard " + Version)
+	case "--status":
+		printStatus()
+	case "--diag":
+		printDiag()
+	case "--on":
+		runOn()
+	case "--off":
+		runOff()
+	case "--toggle":
+		runToggle()
+	case "--settings", "--panel":
+		runSettings()
+	case "--settings-ui":
+		runSettingsWindow()
+	case "--daemon", "--serve":
+		runDaemon()
+	default:
+		runTray()
+	}
 }
 
-func (a *App) handle(w dns.ResponseWriter, r *dns.Msg) {
-	resp, err := a.doh.exchange(r)
-	if err != nil {
-		a.mu.Lock()
-		a.lastErr = err.Error()
-		a.mu.Unlock()
-		m := new(dns.Msg)
-		m.SetRcode(r, dns.RcodeServerFailure)
-		_ = w.WriteMsg(m)
+func waitAPI(d time.Duration) bool {
+	deadline := time.Now().Add(d)
+	for time.Now().Before(deadline) {
+		if apiAlive() {
+			return true
+		}
+		time.Sleep(300 * time.Millisecond)
+	}
+	return apiAlive()
+}
+
+func printStatus() {
+	if apiAlive() {
+		if st, err := apiGet("/api/state"); err == nil {
+			fmt.Printf("proxy: %s | engelleme: %s | upstream: %s | sürüm: %s\n",
+				pf(mapStr(st, "status")), boolStr(st["on"], "açık", "kapalı"),
+				mapStr(mapObj(st, "config"), "upstream"), mapStr(st, "version"))
+			return
+		}
+	}
+	app := NewApp()
+	en, _ := platformEnabled(app.Config())
+	fmt.Printf("proxy: kapalı | engelleme: %s (yönlendirme) | upstream: %s | sürüm: %s\n",
+		boolStr(en, "açık", "kapalı"), pf(app.Config().Upstream), Version)
+}
+
+func printDiag() {
+	if apiAlive() {
+		if st, err := apiGet("/api/diag"); err == nil {
+			if lines, ok := st["lines"].([]any); ok {
+				for _, l := range lines {
+					fmt.Println(l)
+				}
+				return
+			}
+		}
+	}
+	for _, l := range NewApp().Diag() {
+		fmt.Println(l)
+	}
+}
+
+func runOn() {
+	if !apiAlive() {
+		_ = startDaemon()
+		if !waitAPI(10 * time.Second) {
+			fmt.Println("arka plan başlatılamadı")
+			return
+		}
+	}
+	if st, err := apiPost("/api/on", nil); err == nil {
+		if e := mapStr(st, "error"); e != "" {
+			fmt.Println("başarısız:", e)
+			return
+		}
+		fmt.Println("açık —", mapStr(st, "status"))
 		return
 	}
-	resp.Id = r.Id
-	_ = w.WriteMsg(resp)
+	fmt.Println("API'ye ulaşılamadı")
 }
 
-func (a *App) startServer() error {
-	a.mu.Lock()
-	defer a.mu.Unlock()
-	if a.running {
-		return nil
-	}
-	a.udp = &dns.Server{Addr: a.cfg.Listen, Net: "udp", Handler: dns.HandlerFunc(a.handle)}
-	a.tcp = &dns.Server{Addr: a.cfg.Listen, Net: "tcp", Handler: dns.HandlerFunc(a.handle)}
-	go func() {
-		if err := a.udp.ListenAndServe(); err != nil {
-			log.Printf("udp: %v", err)
+func runOff() {
+	if apiAlive() {
+		if st, err := apiPost("/api/off", nil); err == nil {
+			if e := mapStr(st, "error"); e != "" {
+				fmt.Println("kısmi:", e)
+			}
+			fmt.Println("kapalı")
+			return
 		}
-	}()
-	go func() {
-		if err := a.tcp.ListenAndServe(); err != nil {
-			log.Printf("tcp: %v", err)
+	}
+	_ = platformDisable(loadConfig())
+	fmt.Println("kapalı")
+}
+
+func runToggle() {
+	if !apiAlive() {
+		runOn()
+		return
+	}
+	if st, err := apiGet("/api/state"); err == nil {
+		if on, _ := st["on"].(bool); on {
+			runOff()
+		} else {
+			runOn()
 		}
-	}()
-	time.Sleep(300 * time.Millisecond)
-	a.running = true
-	return nil
+	}
 }
 
-func (a *App) stopServer() {
-	a.mu.Lock()
-	defer a.mu.Unlock()
-	if a.udp != nil {
-		_ = a.udp.Shutdown()
+func runSettings() {
+	if !apiAlive() {
+		_ = startDaemon()
+		if !waitAPI(10 * time.Second) {
+			fmt.Println("ayar paneli açılamadı")
+			return
+		}
 	}
-	if a.tcp != nil {
-		_ = a.tcp.Shutdown()
-	}
-	a.running = false
+	spawnSettingsUI()
+	fmt.Println("panel:", settingsURL)
 }
 
-func (a *App) Test() (bool, string) {
-	m := new(dns.Msg)
-	m.SetQuestion("example.com.", dns.TypeA)
-	resp, err := a.doh.exchange(m)
+// spawnSettingsUI: native Qt ayar penceresini ayrı süreçte açar; olmazsa tarayıcıya düşer.
+func spawnSettingsUI() {
+	exe, err := os.Executable()
 	if err != nil {
-		return false, err.Error()
+		openBrowser(settingsURL)
+		return
 	}
-	if len(resp.Answer) == 0 {
-		return false, "cevap boş"
+	cmd := command(exe, "--settings-ui")
+	detach(cmd)
+	if err := cmd.Start(); err != nil {
+		openBrowser(settingsURL)
 	}
-	return true, fmt.Sprintf("%d kayıt", len(resp.Answer))
 }
 
-func (a *App) Enable() error {
-	if a.cfg.Upstream == "" {
-		return fmt.Errorf("önce ayarlardan DoH adresi girin")
+func runDaemon() {
+	app := NewApp()
+	curApp = app
+	if err := app.startServer(); err != nil {
+		fmt.Println("proxy:", err)
 	}
-	if err := a.startServer(); err != nil {
-		return err
+	startSettingsServer(app)
+	go app.watchdog()
+	if app.Config().AutoOn && !app.IsOn() {
+		go app.AutoEnable()
 	}
-	if ok, msg := a.Test(); !ok {
-		return fmt.Errorf("proxy cevap vermiyor: %s", msg)
-	}
-	if err := platformEnable(a.cfg); err != nil {
-		return err
-	}
-	a.mu.Lock()
-	a.enabled = true
-	a.mu.Unlock()
-	return nil
-}
-
-func (a *App) Disable() error {
-	err := platformDisable(a.cfg)
-	a.mu.Lock()
-	a.enabled = false
-	a.mu.Unlock()
-	return err
-}
-
-func (a *App) statusText() string {
-	a.mu.Lock()
-	defer a.mu.Unlock()
-	switch {
-	case !a.running:
-		return "KAPALI (proxy durdu)"
-	case a.enabled:
-		return "AÇIK"
-	default:
-		return "KAPALI"
-	}
+	select {}
 }
 
 // ---- tepsi ----
 
-func onReady() {
-	app := NewApp()
-	systray.SetTitle("dnsguard")
-	systray.SetTooltip("DNS reklam engelleme")
+func refreshTray(app *App) {
+	st := app.refresh()
+	c := colGrey
+	switch {
+	case st == "AÇIK":
+		c = colGreen
+	case strings.Contains(st, "sorunlu"):
+		c = colAmber
+	}
+	if miSt != nil {
+		miSt.SetTitle("Durum: " + st)
+	}
+	if miTog != nil {
+		if app.IsOn() {
+			miTog.SetTitle("Kapat")
+		} else {
+			miTog.SetTitle("Aç")
+		}
+	}
+	systray.SetIcon(iconBytes(c))
+	systray.SetTooltip("Reklam engelleme: " + st)
+}
 
-	app.miStatus = systray.AddMenuItem("Durum: …", "Güncel durum")
-	app.miStatus.Disable()
-	app.miToggle = systray.AddMenuItem("Aç", "Engellemeyi aç/kapat")
-	systray.AddSeparator()
-	miSettings := systray.AddMenuItem("Ayarlar…", "Ayar penceresini aç")
-	miTest := systray.AddMenuItem("Test et", "Proxy yanıt veriyor mu")
-	miPanel := systray.AddMenuItem("Panel", "AdGuard panelini aç")
-	systray.AddSeparator()
-	miQuit := systray.AddMenuItem("Çıkış", "Uygulamayı kapat")
+func runTray() {
+	systray.Run(func() {
+		app := NewApp()
+		curApp = app
 
-	go func() {
+		systray.SetTitle("")
+		systray.SetIcon(iconBytes(colGrey))
+		systray.SetTooltip("dnsguard — DNS reklam engelleme")
+
 		startSettingsServer(app)
-	}()
 
-	refresh := func() {
-		app.miStatus.SetTitle("Durum: " + app.statusText())
-		if app.enabled {
-			app.miToggle.SetTitle("Kapat")
-		} else {
-			app.miToggle.SetTitle("Aç")
+		miSt = systray.AddMenuItem("Durum: …", "Güncel durum")
+		miSt.Disable()
+		miTog = systray.AddMenuItem("Aç", "Engellemeyi aç/kapat")
+		miTest := systray.AddMenuItem("Test et", "Proxy ve filtre çalışıyor mu")
+		miRestart := systray.AddMenuItem("Yeniden başlat", "Proxy'i ve yönlendirmeyi tazele")
+		systray.AddSeparator()
+		miPanel := systray.AddMenuItem("Panel", "AdGuard panelini aç")
+		miSettings := systray.AddMenuItem("Ayarlar…", "Ayar panelini aç")
+		miDiag := systray.AddMenuItem("Tanı bilgisi", "Durum özeti")
+		systray.AddSeparator()
+		miQuit := systray.AddMenuItem("Çıkış (engelleme açık kalır)", "Uygulamayı kapat")
+
+		go app.watchdog()
+
+		if app.Config().AutoOn {
+			go func() {
+				time.Sleep(800 * time.Millisecond)
+				if !app.IsOn() {
+					app.AutoEnable()
+				}
+				refreshTray(app)
+			}()
 		}
-	}
 
-	go func() {
-		for range time.Tick(3 * time.Second) {
-			refresh()
-		}
-	}()
-
-	if app.cfg.AutoOn {
-		if err := app.Enable(); err != nil {
-			log.Printf("auto enable: %v", err)
-		}
-	}
-
-	for {
-		select {
-		case <-app.miToggle.ClickedCh:
-			if app.enabled {
-				_ = app.Disable()
-			} else {
-				_ = app.Enable()
+		go func() {
+			for range time.Tick(5 * time.Second) {
+				refreshTray(app)
 			}
-			refresh()
-		case <-miSettings.ClickedCh:
-			openBrowser(settingsURL)
-		case <-miTest.ClickedCh:
-			ok, msg := app.Test()
-			if ok {
-				notify("dnsguard", "Proxy çalışıyor: "+msg)
-			} else {
-				notify("dnsguard", "Sorun: "+msg)
-			}
-		case <-miPanel.ClickedCh:
-			if app.cfg.Panel != "" {
-				openBrowser(app.cfg.Panel)
-			}
-		case <-miQuit.ClickedCh:
-			systray.Quit()
-			return
-		}
-	}
-}
+		}()
+		refreshTray(app)
 
-func onExit() {
-	log.Println("çıkılıyor")
-}
-
-// ---- ayar arayüzü ----
-
-const settingsURL = "http://127.0.0.1:5380/"
-
-func startSettingsServer(app *App) {
-	mux := http.NewServeMux()
-	mux.HandleFunc("/", func(w http.ResponseWriter, r *http.Request) {
-		w.Header().Set("Content-Type", "text/html; charset=utf-8")
-		_, _ = w.Write([]byte(settingsHTML))
-	})
-	mux.HandleFunc("/api/state", func(w http.ResponseWriter, r *http.Request) {
-		writeJSON(w, map[string]any{
-			"status":  app.statusText(),
-			"enabled": app.enabled,
-			"config":  app.cfg,
-			"error":   app.lastErr,
-		})
-	})
-	mux.HandleFunc("/api/config", func(w http.ResponseWriter, r *http.Request) {
-		if r.Method != http.MethodPost {
-			http.Error(w, "POST gerekli", http.StatusMethodNotAllowed)
-			return
-		}
-		var in Config
-		if err := json.NewDecoder(r.Body).Decode(&in); err != nil {
-			http.Error(w, err.Error(), http.StatusBadRequest)
-			return
-		}
-		wasEnabled := app.enabled
-		if wasEnabled {
-			_ = app.Disable()
-		}
-		app.stopServer()
-		app.cfg = in
-		app.doh = newDoHClient(in.Upstream, in.Bootstrap)
-		if err := saveConfig(in); err != nil {
-			http.Error(w, err.Error(), http.StatusInternalServerError)
-			return
-		}
-		var errMsg string
-		if wasEnabled {
-			if err := app.Enable(); err != nil {
-				errMsg = err.Error()
+		for {
+			select {
+			case <-miTog.ClickedCh:
+				if app.IsOn() {
+					_ = app.Disable()
+				} else {
+					_ = app.Enable()
+				}
+				refreshTray(app)
+			case <-miTest.ClickedCh:
+				upOK, upMsg := app.Test()
+				blocked, blockMsg := app.ProbeBlocked()
+				notify("dnsguard", fmt.Sprintf("upstream: %s (%s) · filtre: %s (%s)",
+					boolStr(upOK, "ok", "sorun"), upMsg, boolStr(blocked, "engelli", "yok"), blockMsg))
+			case <-miRestart.ClickedCh:
+				if err := app.Restart(); err != nil {
+					notify("dnsguard", "yeniden başlatma: "+err.Error())
+				} else {
+					notify("dnsguard", "yeniden başlatıldı")
+				}
+				refreshTray(app)
+			case <-miPanel.ClickedCh:
+				if p := app.Config().Panel; p != "" {
+					openBrowser(p)
+				}
+			case <-miSettings.ClickedCh:
+				spawnSettingsUI()
+			case <-miDiag.ClickedCh:
+				st := strings.Join(app.Diag(), "\n")
+				notify("dnsguard tanı", st[:min(len(st), 240)])
+			case <-miQuit.ClickedCh:
+				systray.Quit()
+				return
 			}
 		}
-		writeJSON(w, map[string]any{"ok": errMsg == "", "error": errMsg})
-	})
-	mux.HandleFunc("/api/toggle", func(w http.ResponseWriter, r *http.Request) {
-		var err error
-		if app.enabled {
-			err = app.Disable()
-		} else {
-			err = app.Enable()
-		}
-		writeJSON(w, map[string]any{"ok": err == nil, "status": app.statusText(), "error": errString(err)})
-	})
-	mux.HandleFunc("/api/test", func(w http.ResponseWriter, r *http.Request) {
-		ok, msg := app.Test()
-		writeJSON(w, map[string]any{"ok": ok, "message": msg})
-	})
-
-	if runtime.GOOS == "linux" {
-		_ = exec.Command("true").Run()
-	}
-	log.Printf("ayar arayüzü: %s", settingsURL)
-	if err := http.ListenAndServe("127.0.0.1:5380", mux); err != nil {
-		log.Printf("ayar sunucusu: %v", err)
-	}
+	}, func() {})
 }
 
-func writeJSON(w http.ResponseWriter, v any) {
-	w.Header().Set("Content-Type", "application/json")
-	_ = json.NewEncoder(w).Encode(v)
+func min(a, b int) int {
+	if a < b {
+		return a
+	}
+	return b
 }
 
-func errString(err error) string {
-	if err == nil {
+// ---- JSON yardımcıları ----
+
+func mapStr(m map[string]any, k string) string {
+	if m == nil {
 		return ""
 	}
-	return err.Error()
+	if v, ok := m[k].(string); ok {
+		return v
+	}
+	return ""
 }
 
-func main() {
-	systray.Run(onReady, onExit)
+func mapObj(m map[string]any, k string) map[string]any {
+	if m == nil {
+		return nil
+	}
+	if v, ok := m[k].(map[string]any); ok {
+		return v
+	}
+	return nil
+}
+
+func boolStr(v any, t, f string) string {
+	if b, ok := v.(bool); ok && b {
+		return t
+	}
+	return f
 }

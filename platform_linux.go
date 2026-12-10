@@ -6,7 +6,9 @@ import (
 	"fmt"
 	"os"
 	"os/exec"
+	"path/filepath"
 	"strings"
+	"syscall"
 )
 
 func redirectPort(listen string) string {
@@ -31,9 +33,7 @@ func platformEnable(cfg Config) error {
 	if err := os.WriteFile("/tmp/dnsguard-redirect.nft", []byte(rule), 0o600); err != nil {
 		return err
 	}
-	if out, err := exec.Command("sudo", "-n", "nft", "delete", "table", "inet", "dnsguard").CombinedOutput(); err != nil {
-		_ = out
-	}
+	_ = exec.Command("sudo", "-n", "nft", "delete", "table", "inet", "dnsguard").Run()
 	if out, err := exec.Command("sudo", "-n", "nft", "-f", "/tmp/dnsguard-redirect.nft").CombinedOutput(); err != nil {
 		return fmt.Errorf("nft: %v %s", err, strings.TrimSpace(string(out)))
 	}
@@ -48,6 +48,51 @@ func platformDisable(cfg Config) error {
 	return nil
 }
 
+// platformEnabled: yönlendirme şu anda etkin mi (nft tablosu var mı)?
+func platformEnabled(cfg Config) (bool, error) {
+	err := exec.Command("sudo", "-n", "nft", "list", "table", "inet", "dnsguard").Run()
+	if err == nil {
+		return true, nil
+	}
+	return false, nil
+}
+
+func autostartPath() string {
+	home, _ := os.UserHomeDir()
+	return filepath.Join(home, ".config", "autostart", "dnsguard.desktop")
+}
+
+func platformAutostart() bool {
+	_, err := os.Stat(autostartPath())
+	return err == nil
+}
+
+func platformSetAutostart(on bool) error {
+	p := autostartPath()
+	if !on {
+		if err := os.Remove(p); err != nil && !os.IsNotExist(err) {
+			return err
+		}
+		return nil
+	}
+	if err := os.MkdirAll(filepath.Dir(p), 0o755); err != nil {
+		return err
+	}
+	exe, err := os.Executable()
+	if err != nil {
+		exe = "dnsguard"
+	}
+	body := `[Desktop Entry]
+Type=Application
+Name=dnsguard
+Comment=DNS reklam engelleme
+Exec=` + exe + `
+Terminal=false
+X-GNOME-Autostart-enabled=true
+`
+	return os.WriteFile(p, []byte(body), 0o644)
+}
+
 func notify(title, msg string) {
 	if _, err := exec.LookPath("notify-send"); err == nil {
 		_ = exec.Command("notify-send", title, msg).Run()
@@ -56,4 +101,13 @@ func notify(title, msg string) {
 
 func openBrowser(url string) {
 	_ = exec.Command("xdg-open", url).Start()
+}
+
+// detach: alt süreci oturumdan kopar (tepsi kapanınca daemon ölmesin).
+func detach(cmd *exec.Cmd) {
+	cmd.SysProcAttr = &syscall.SysProcAttr{Setsid: true}
+}
+
+func command(name string, args ...string) *exec.Cmd {
+	return exec.Command(name, args...)
 }

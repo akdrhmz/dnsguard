@@ -4,6 +4,7 @@ go 1.26.0
 
 require (
 	github.com/getlantern/systray v1.2.2
+	github.com/mappu/miqt v0.15.0
 	github.com/miekg/dns v1.1.74
 )
 
