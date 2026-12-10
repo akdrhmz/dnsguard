@@ -17,6 +17,8 @@ var (
 	curApp *App
 	miSt   *systray.MenuItem
 	miTog  *systray.MenuItem
+	// trayNote: son test/tanı sonucu — menü başlığı ve ipucunda görünür
+	trayNote string
 )
 
 var (
@@ -69,6 +71,9 @@ func main() {
 	switch arg {
 	case "--version", "-v":
 		fmt.Println("dnsguard " + Version)
+	case "--notify-test":
+		notify("dnsguard", "bildirim testi: bu bir masaüstü bildirimi")
+		fmt.Println("bildirim gönderildi (notify-send/kdialog/zenity)")
 	case "--status":
 		printStatus()
 	case "--diag":
@@ -241,7 +246,11 @@ func refreshTray(app *App) {
 		}
 	}
 	systray.SetIcon(iconBytes(c))
-	systray.SetTooltip("Reklam engelleme: " + st)
+	tip := "Reklam engelleme: " + st
+	if trayNote != "" {
+		tip += "\n" + trayNote
+	}
+	systray.SetTooltip(tip)
 }
 
 func runTray() {
@@ -296,17 +305,25 @@ func runTray() {
 				}
 				refreshTray(app)
 			case <-miTest.ClickedCh:
-				upOK, upMsg := app.Test()
-				blocked, blockMsg := app.ProbeBlocked()
-				notify("dnsguard", fmt.Sprintf("upstream: %s (%s) · filtre: %s (%s)",
-					boolStr(upOK, "ok", "sorun"), upMsg, boolStr(blocked, "engelli", "yok"), blockMsg))
+				go func() {
+					miSt.SetTitle("Durum: test ediliyor…")
+					upOK, upMsg := app.Test()
+					blocked, blockMsg := app.ProbeBlocked()
+					trayNote = fmt.Sprintf("upstream: %s (%s) · filtre: %s (%s)",
+						boolStr(upOK, "ok", "sorun"), upMsg, boolStr(blocked, "engelli", "yok"), blockMsg)
+					notify("dnsguard", trayNote)
+					refreshTray(app)
+				}()
 			case <-miRestart.ClickedCh:
-				if err := app.Restart(); err != nil {
-					notify("dnsguard", "yeniden başlatma: "+err.Error())
-				} else {
-					notify("dnsguard", "yeniden başlatıldı")
-				}
-				refreshTray(app)
+				go func() {
+					miSt.SetTitle("Durum: yeniden başlatılıyor…")
+					if err := app.Restart(); err != nil {
+						notify("dnsguard", "yeniden başlatma: "+err.Error())
+					} else {
+						notify("dnsguard", "yeniden başlatıldı · "+app.StateText())
+					}
+					refreshTray(app)
+				}()
 			case <-miPanel.ClickedCh:
 				if p := app.Config().Panel; p != "" {
 					openBrowser(p)
@@ -314,8 +331,13 @@ func runTray() {
 			case <-miSettings.ClickedCh:
 				spawnSettingsUI()
 			case <-miDiag.ClickedCh:
-				st := strings.Join(app.Diag(), "\n")
-				notify("dnsguard tanı", st[:min(len(st), 240)])
+				go func() {
+					miSt.SetTitle("Durum: tanı alınıyor…")
+					st := strings.Join(app.Diag(), "\n")
+					trayNote = strings.ReplaceAll(strings.SplitN(st, "\n", 3)[0], "sürüm         : ", "v")
+					notify("dnsguard tanı", st[:min(len(st), 300)])
+					refreshTray(app)
+				}()
 			case <-miQuit.ClickedCh:
 				systray.Quit()
 				return

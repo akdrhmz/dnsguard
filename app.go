@@ -11,7 +11,7 @@ import (
 )
 
 // Version — uygulama sürümü (tepsi, panel ve --status çıktısında görünür).
-const Version = "0.2.0"
+const Version = "0.2.1"
 
 type Stats struct {
 	Queries int64     `json:"queries"`
@@ -222,6 +222,15 @@ func (a *App) LastError() string {
 	return a.lastErr
 }
 
+// Summary: ağ beklemeden hızlı özet — tepsi menüsü ve bildirim için.
+func (a *App) Summary() string {
+	st := a.StateText()
+	s := a.GetStats()
+	cfg := a.Config()
+	return fmt.Sprintf("%s · %d sorgu / %d engel · upstream %s", st, s.Queries, s.Blocked, pf(cfg.Upstream))
+}
+
+// Diag() []string
 func (a *App) Diag() []string {
 	cfg := a.Config()
 	a.refresh()

@@ -94,8 +94,18 @@ X-GNOME-Autostart-enabled=true
 }
 
 func notify(title, msg string) {
-	if _, err := exec.LookPath("notify-send"); err == nil {
-		_ = exec.Command("notify-send", title, msg).Run()
+	if p, err := exec.LookPath("notify-send"); err == nil {
+		if exec.Command(p, "-a", "dnsguard", "-t", "6000", title, msg).Run() == nil {
+			return
+		}
+	}
+	if p, err := exec.LookPath("kdialog"); err == nil {
+		if exec.Command(p, "--title", title, "--passivepopup", msg, "6").Run() == nil {
+			return
+		}
+	}
+	if p, err := exec.LookPath("zenity"); err == nil {
+		_ = exec.Command(p, "--notification", "--text="+title+": "+msg).Run()
 	}
 }
 
