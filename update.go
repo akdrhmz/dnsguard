@@ -34,6 +34,12 @@ func githubToken() string {
 		}
 	}
 	home, _ := os.UserHomeDir()
+	if os.Geteuid() == 0 {
+		// sudo ile çalışırken token kullanıcının evinde durur (/root değil)
+		if u := os.Getenv("SUDO_USER"); u != "" {
+			home = filepath.Join("/home", u)
+		}
+	}
 	b, err := os.ReadFile(filepath.Join(home, ".git-credentials"))
 	if err != nil {
 		return ""
