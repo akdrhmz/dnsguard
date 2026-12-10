@@ -428,12 +428,22 @@ func runUpdate() {
 	}
 	fmt.Println(msg)
 	if strings.Contains(msg, "kuruldu") {
-		// çalışan kopya eski ikiliyi kullanmaya devam eder: yeniden başlat
+		// çalışan kopya eski ikiliyi kullanmaya devam eder: yeniden başlat.
+		// root (sudo) ile çalıştıysa kullanıcı servisini runuser ile tazele.
 		restarted := false
-		for _, unit := range []string{"dnsguard", "app-dnsguard@autostart.service"} {
-			if err := exec.Command("systemctl", "--user", "restart", unit).Run(); err == nil {
-				restarted = true
-				break
+		if os.Geteuid() == 0 {
+			if u := os.Getenv("SUDO_USER"); u != "" {
+				if err := exec.Command("runuser", "-u", u, "--", "systemctl", "--user", "restart", "dnsguard").Run(); err == nil {
+					restarted = true
+				}
+			}
+		}
+		if !restarted {
+			for _, unit := range []string{"dnsguard", "app-dnsguard@autostart.service"} {
+				if err := exec.Command("systemctl", "--user", "restart", unit).Run(); err == nil {
+					restarted = true
+					break
+				}
 			}
 		}
 		if restarted {
