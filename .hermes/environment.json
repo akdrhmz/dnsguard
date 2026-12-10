@@ -10,7 +10,7 @@
     "test": [
       "go test ./..."
     ],
-    "start": "go run .",
+    "start": "go run . --serve",
     "port": 5380,
     "readinessPath": "/",
     "evidence": [

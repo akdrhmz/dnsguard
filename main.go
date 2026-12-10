@@ -290,8 +290,9 @@ func runTray() {
 		miTest := systray.AddMenuItem("Test et", "Proxy ve filtre çalışıyor mu")
 		miRestart := systray.AddMenuItem("Yeniden başlat", "Proxy'i ve yönlendirmeyi tazele")
 		systray.AddSeparator()
-		miPanel := systray.AddMenuItem("Panel", "AdGuard panelini aç")
-		miSettings := systray.AddMenuItem("Ayarlar…", "Ayar panelini aç")
+		miPanel := systray.AddMenuItem("AdGuard paneli", "AdGuard panelini aç")
+		miSettings := systray.AddMenuItem("Ayarlar…", "Ayar penceresini aç (Qt)")
+		miWeb := systray.AddMenuItem("Web panel (127.0.0.1:5380)", "Ayar panelini tarayıcıda aç")
 		miDiag := systray.AddMenuItem("Tanı bilgisi", "Durum özeti")
 		systray.AddSeparator()
 		miQuit := systray.AddMenuItem("Çıkış (engelleme açık kalır)", "Uygulamayı kapat")
@@ -350,6 +351,8 @@ func runTray() {
 				}
 			case <-miSettings.ClickedCh:
 				spawnSettingsUI()
+			case <-miWeb.ClickedCh:
+				openBrowser(settingsURL)
 			case <-miDiag.ClickedCh:
 				go func() {
 					miSt.SetTitle("Durum: tanı alınıyor…")
