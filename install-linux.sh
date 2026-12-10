@@ -14,8 +14,11 @@ if systemctl list-unit-files 2>/dev/null | grep -q '^dnsproxy-redirect.service';
   echo "eski dnsproxy-redirect servisi devre dışı bırakıldı"
 fi
 pkill -f dnsproxy-tray >/dev/null 2>&1 || true
-[ -f "$H/.config/autostart/dnsproxy-tray.desktop" ] && \
-  mv "$H/.config/autostart/dnsproxy-tray.desktop" "$H/.config/autostart/dnsproxy-tray.desktop.eski"
+# eski otomatik başlatma dosyasını autostart dizininden tamamen çıkar
+# (KDE, *.desktop.eski dosyalarını da başlatıyor)
+for f in dnsproxy-tray.desktop dnsproxy-tray.desktop.eski; do
+  [ -f "$H/.config/autostart/$f" ] && mv "$H/.config/autostart/$f" "$H/.config/$f.eski"
+done
 
 # nft yönlendirmesi için şifresiz izin (yalnız nft)
 NFT=$(command -v nft)

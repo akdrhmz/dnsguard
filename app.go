@@ -32,6 +32,8 @@ type App struct {
 	queries int64
 	blocked int64
 	since   time.Time
+
+	platformChecked time.Time
 }
 
 func NewApp() *App {
@@ -176,10 +178,18 @@ func (a *App) ProbeBlocked() (bool, string) {
 // ---- durum ----
 
 func (a *App) refresh() string {
-	if en, err := platformEnabled(a.cfg); err == nil {
-		a.mu.Lock()
-		a.enabled = en
-		a.mu.Unlock()
+	// nft sorgusu sudo gerektirir: en fazla 20 sn'de bir ölç, arada önbelleği kullan.
+	a.mu.Lock()
+	due := a.platformChecked.IsZero() || time.Since(a.platformChecked) > 20*time.Second
+	cfg := a.cfg
+	a.mu.Unlock()
+	if due {
+		if en, err := platformEnabled(cfg); err == nil {
+			a.mu.Lock()
+			a.enabled = en
+			a.platformChecked = time.Now()
+			a.mu.Unlock()
+		}
 	}
 	a.probeProxy()
 	return a.StateText()
@@ -220,6 +230,15 @@ func (a *App) LastError() string {
 	a.mu.Lock()
 	defer a.mu.Unlock()
 	return a.lastErr
+}
+
+// SetAutoOn: "açılışta aç" tercihini config'e yazar (proxy'yi yeniden başlatmaz).
+func (a *App) SetAutoOn(on bool) error {
+	a.mu.Lock()
+	a.cfg.AutoOn = on
+	cfg := a.cfg
+	a.mu.Unlock()
+	return saveConfig(cfg)
 }
 
 // Summary: ağ beklemeden hızlı özet — tepsi menüsü ve bildirim için.

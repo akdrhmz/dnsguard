@@ -207,7 +207,10 @@ func spawnSettingsUI() {
 	detach(cmd)
 	if err := cmd.Start(); err != nil {
 		openBrowser(settingsURL)
+		return
 	}
+	// çocuk süreci bekle: aksi hâlde her açılışta zombi süreç birikir
+	go func() { _ = cmd.Wait() }()
 }
 
 func runDaemon() {

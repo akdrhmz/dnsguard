@@ -88,7 +88,10 @@ func startSettingsServer(app *App) {
 		}
 		_ = json.NewDecoder(r.Body).Decode(&in)
 		err := platformSetAutostart(in.On)
-		writeJSON(w, map[string]any{"ok": err == nil, "on": platformAutostart(), "error": errString(err)})
+		if err == nil {
+			err = app.SetAutoOn(in.On)
+		}
+		writeJSON(w, map[string]any{"ok": err == nil, "on": platformAutostart(), "auto_on": app.Config().AutoOn, "error": errString(err)})
 	})
 
 	mux.HandleFunc("/api/test", func(w http.ResponseWriter, r *http.Request) {
