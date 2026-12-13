@@ -7,6 +7,7 @@ import (
 	"net/http"
 	"os"
 	"runtime"
+	"strings"
 	"time"
 )
 
@@ -21,7 +22,7 @@ func startSettingsServer(app *App) {
 			return
 		}
 		w.Header().Set("Content-Type", "text/html; charset=utf-8")
-		_, _ = w.Write([]byte(settingsHTML))
+		_, _ = w.Write([]byte(strings.ReplaceAll(settingsHTML, "{{VER}}", Version)))
 	})
 
 	mux.HandleFunc("/api/state", func(w http.ResponseWriter, r *http.Request) {

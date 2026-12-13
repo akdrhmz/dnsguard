@@ -294,10 +294,28 @@ func runTray() {
 		miSettings := systray.AddMenuItem("Ayarlar…", "Ayar penceresini aç (Qt)")
 		miWeb := systray.AddMenuItem("Web panel (127.0.0.1:5380)", "Ayar panelini tarayıcıda aç")
 		miDiag := systray.AddMenuItem("Tanı bilgisi", "Durum özeti")
+		miAbout := systray.AddMenuItem("Hakkında — v"+Version, "Sürüm, kaynak ve iletişim")
+		miUpd := systray.AddMenuItem("Güncelle", "Yeni sürümü indir ve kur")
+		miUpd.Hide()
 		systray.AddSeparator()
 		miQuit := systray.AddMenuItem("Çıkış (engelleme açık kalır)", "Uygulamayı kapat")
 
 		go app.watchdog()
+
+		// Otomatik güncelleme kontrolü: açılıştan 90 sn sonra, sonra günde bir.
+		go func() {
+			time.Sleep(90 * time.Second)
+			for {
+				if latest, newer, err := checkUpdate(); err == nil && newer {
+					miUpd.SetTitle("Güncelle — " + latest)
+					miUpd.Show()
+					trayNote = "yeni sürüm " + latest + " hazır"
+					notify("dnsguard", "Yeni sürüm "+latest+" hazır — tepsi menüsünden güncelleyin")
+					refreshTray(app)
+				}
+				time.Sleep(24 * time.Hour)
+			}
+		}()
 
 		if app.Config().AutoOn {
 			go func() {
@@ -359,6 +377,21 @@ func runTray() {
 					st := strings.Join(app.Diag(), "\n")
 					trayNote = strings.ReplaceAll(strings.SplitN(st, "\n", 3)[0], "sürüm         : ", "v")
 					notify("dnsguard tanı", st[:min(len(st), 300)])
+					refreshTray(app)
+				}()
+			case <-miAbout.ClickedCh:
+				openBrowser(settingsURL + "#about")
+			case <-miUpd.ClickedCh:
+				go func() {
+					miSt.SetTitle("Durum: güncelleniyor…")
+					out, err := selfUpdate()
+					if err != nil {
+						notify("dnsguard güncelleme", err.Error())
+					} else {
+						miUpd.Hide()
+						trayNote = out
+						notify("dnsguard güncelleme", out+" — değişiklik için uygulamayı yeniden başlatın")
+					}
 					refreshTray(app)
 				}()
 			case <-miQuit.ClickedCh:

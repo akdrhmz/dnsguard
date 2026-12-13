@@ -145,6 +145,8 @@ const settingsHTML = `<!doctype html>
     font:12px/1.6 ui-monospace,SFMono-Regular,Menlo,monospace;overflow:auto;white-space:pre-wrap;color:var(--fg)}
 
   footer{color:color-mix(in srgb,var(--muted) 55%,var(--fg));font-size:11.5px;text-align:center;margin-top:18px;line-height:1.7}
+  a{color:var(--accent);text-decoration:none}
+  a:hover{text-decoration:underline}
 
   /* ---- toast ---- */
   .toast{position:fixed;left:50%;bottom:22px;transform:translate(-50%,20px);opacity:0;pointer-events:none;
@@ -254,6 +256,23 @@ const settingsHTML = `<!doctype html>
     </summary>
     <div class="body">
       <pre id="diag">…</pre>
+    </div>
+  </details>
+
+  <details class="card" id="about">
+    <summary>Hakkında
+      <span class="chev" aria-hidden="true">
+        <svg width="14" height="14" viewBox="0 0 24 24" fill="currentColor"><path d="M7 10l5 5 5-5z"/></svg>
+      </span>
+    </summary>
+    <div class="body">
+      <p><strong>dnsguard</strong> v{{VER}} — yerel DNS reklam engelleyici.</p>
+      <p>Linux'ta nftables ile 53/udp-tcp trafiğini yerel DoH proxy'sine yönlendirir,
+      Windows'ta adaptör DNS'ini 127.0.0.1 yapar. Ayarlar yalnız bu cihazda tutulur;
+      hiçbir veri toplanmaz, dışarıya gönderilmez.</p>
+      <p>Kaynak ve sürümler:
+        <a href="https://github.com/akdrhmz/dnsguard" target="_blank" rel="noreferrer">github.com/akdrhmz/dnsguard</a><br>
+        İletişim: <a href="mailto:info@kadirhamza.com">info@kadirhamza.com</a></p>
     </div>
   </details>
 
