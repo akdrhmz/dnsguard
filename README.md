@@ -9,6 +9,33 @@ yerel DoH proxy'ye çevrilir, internet ayarlarına dokunulmaz. Windows'ta adapt�
 
 Sürüm: **0.3.4**
 
+## Hakkında
+
+dnsguard, tek dosyalık bir yerel DNS reklam engelleyicidir. Amacı basit: sistem DNS
+ayarlarını elle değiştirmeden, cihazdaki tüm uygulamaların DNS sorgularını kendi
+şifreli (DoH) yukarı akışına yönlendirmek ve filtrelemek.
+
+- **Linux:** nftables OUTPUT zincirinde 53/udp-tcp'yi yerel DoH proxy'sine
+  yönlendirir (`meta skuid 0 return` ile yalnız kullanıcı trafiği); sistem
+  çözümleyicisine ve internet ayarlarına dokunmaz.
+- **Windows:** adaptör DNS'ini 127.0.0.1 yapar, sistem tepsisi simgesiyle çalışır.
+- **Arayüz:** Qt6 masaüstü paneli (sayaçlar, son sorgular, engellenenler, ayarlar).
+- **Yapılandırma:** yalnız kullanıcı ev dizininde (`~/.config/dnsguard/config.json`);
+  depoya veya ikiliye gömülü rehber listesi, alan adı, sunucu adresi ya da kimlik
+  bilgisi yoktur.
+
+Kendi AdGuard Home (veya RFC 8484 uyumlu herhangi bir DoH) sunucunuzla çalışır;
+hızlı başlangıç aşağıda.
+
+## Sürümler ve güncelleme
+
+- Releases: https://github.com/akdrhmz/dnsguard/releases
+- Derlemeler GitHub Actions ile üretilir (`.github/workflows/build.yml`):
+  Linux `qt6-base-dev` + Go 1.26.11, Windows saf Go.
+- `dnsguard --check-update` yeni sürümü sorar, `dnsguard --update` indirip
+  değiştirir. **Otomatik/zamanlanmış güncelleme yoktur**; güncelleme elle
+  başlatılır (DNS servisi yeniden başlarken kısa bir kesinti olur).
+
 ## Veri ve gizlilik
 
 Bu depo yalnız kod içerir: gömülü rehber listesi, kişisel alan adı, sunucu adresi
