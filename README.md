@@ -7,7 +7,28 @@ Linux'ta **nftables yönlendirmesi** kullanır: kullanıcı süreçlerinin 53/ud
 yerel DoH proxy'ye çevrilir, internet ayarlarına dokunulmaz. Windows'ta adaptör DNS'i
 127.0.0.1 yapılır.
 
-Sürüm: **0.2.0**
+Sürüm: **0.3.4**
+
+## Veri ve gizlilik
+
+Bu depo yalnız kod içerir: gömülü rehber listesi, kişisel alan adı, sunucu adresi
+veya kimlik bilgisi yoktur. Ayarlar çalışma anında kullanıcının kendi ev dizininde
+tutulur (`~/.config/dnsguard/config.json`); depoya veya ikiliye gömülmez. Panel
+sayaçları ve son sorgular yalnız yerel süreçte tutulur.
+
+## Hızlı başlangıç — kendi AdGuard Home'unuzla
+
+1. AdGuard Home'da şifreli DNS (DoH) sunucusunu açın; sertifikanın geçerli olduğundan
+   emin olun. DoH adresi genellikle `https://dns.<alanadiniz>/dns-query` biçimindedir.
+2. Linux: `sudo bash install-linux.sh` → `dnsguard --settings` → **Upstream** alanına
+   kendi DoH adresinizi, **Bootstrap** alanına `1.1.1.1` yazın.
+3. Windows: `dnsguard.exe` dosyasını çalıştırın, aynı alanları Ayarlar'dan girin.
+4. Doğrulama: `dnsguard --diag` — proxy yanıtı, filtre ve yönlendirme satırları görünür.
+
+Upstream yalnız `https://` DoH adresi kabul eder. AdGuard Home yoksa herhangi bir
+RFC 8484 uyumlu DoH sunucusu (örn. `https://dns.example.com/dns-query`) kullanılabilir.
+Kendi çatalınızı (fork) kullanacaksanız `update.go` içindeki `relAPI` adresini kendi
+deponuza çevirin; güncelleme denetimi bu deponun sürümlerine bakar.
 
 ## Ne yapar
 

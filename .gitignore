@@ -3,4 +3,11 @@ dnsguard-linux
 dnsguard.exe
 dnsguard-new
 dnsguard-test
+config.json
+.env
+.env.*
+*.pem
+*.key
+*.p12
+*.pfx
 *.log
