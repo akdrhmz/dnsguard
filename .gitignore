@@ -3,6 +3,7 @@ dnsguard-linux
 dnsguard.exe
 dnsguard-new
 dnsguard-test
+dist/
 config.json
 .env
 .env.*

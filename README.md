@@ -96,12 +96,64 @@ sudo bash install-linux.sh                              # dnsguard
 
 ## Kurulum — Windows
 
-`dnsguard.exe` dosyasını indirip çalıştırın; oturum açılışında başlaması için
-`install-windows.ps1` kullanın (Görev Zamanlayıcı, yönetici olarak).
+Windows 10/11 (64-bit) desteklenir; Linux'a özel nftables katmanı Windows'ta yoktur.
+Windows'ta dnsguard, etkin ilk ağ adaptörünün IPv4 DNS'ini `127.0.0.1` yapar ve
+kapatınca adaptör ayarını geri alır. Yönetici hakları gerekir.
 
-## Ayarlar
+1. `dnsguard.exe` dosyasını Releases bölümünden indirin.
+2. Yönetici PowerShell'de:
+   ```powershell
+   powershell -ExecutionPolicy Bypass -File .\install-windows.ps1
+   ```
+   Bu adım `C:\dnsguard` klasörünü kurar, oturum açılışında yönetici olarak çalışan
+   `dnsguard` görevini oluşturur, masaüstü kısayolu ekler ve uygulamayı başlatır.
+3. Tepsi simgesi → **Ayarlar** → **Upstream** alanına kendi DoH adresinizi
+   (`https://dns.<alanadiniz>/dns-query`), **Bootstrap** alanına `1.1.1.1` yazın.
+4. Doğrulama: `C:\dnsguard\dnsguard.exe --diag` ve `--status`.
 
-`~/.config/dnsguard/config.json` (Windows: `%APPDATA%\dnsguard\config.json`):
+Notlar:
+
+- Yapılandırma `%APPDATA%\dnsguard\config.json` dosyasında tutulur.
+- Aynı anda birden çok etkin adaptör (VPN, Ethernet + Wi-Fi) varsa dnsguard yalnız
+  ilk sıradaki adaptörü değiştirir; diğer adaptörler için DNS'i elle `127.0.0.1`
+  yapın.
+- 53/udp-tcp portunu başka bir çözümleyici kullanıyorsa (ör. başka bir DNS aracı)
+  önce onu durdurun.
+- Dinleyici yalnız `127.0.0.1` üzerindedir; Windows Güvenlik Duvarı'nda gelen kural
+  gerekmez.
+- Kaynaktan derleme: `go build -o dnsguard.exe .` (Windows'ta) veya
+  `CGO_ENABLED=0 GOOS=windows GOARCH=amd64 go build -o dnsguard.exe .` (Linux'ta
+  çapraz derleme).
+
+## Ayarlar — Linux ve Windows
+
+Üç yol aynı `config.json` dosyasını yazar; hangisi kolaysa onu kullanın.
+
+### Linux
+
+- Tepsi simgesi → **Ayarlar** (Qt6 penceresi) veya `dnsguard --settings`.
+- Tarayıcıdan `http://127.0.0.1:5380/` (panel yalnız yerel arayüzde dinler).
+- Dosya: `~/.config/dnsguard/config.json`. Elle düzenledikten sonra
+  `dnsguard --off && dnsguard --on` veya `systemctl --user restart dnsguard`.
+
+### Windows
+
+- Tepsi simgesi sağ tık → **Ayarlar** (web panel açılır) veya
+  `C:\dnsguard\dnsguard.exe --settings`.
+- Tarayıcıdan `http://127.0.0.1:5380/`.
+- Dosya: `%APPDATA%\dnsguard\config.json`; PowerShell'de
+  `notepad $env:APPDATA\dnsguard\config.json`. Elle düzenledikten sonra uygulamayı
+  kapatıp yeniden açın (yönetici olarak).
+
+### Alanlar
+
+| Alan | Anlamı | Örnek |
+|---|---|---|
+| `upstream` | DoH uç noktası (`https://` zorunlu) | `https://dns.example.com/dns-query` |
+| `bootstrap` | DoH alan adını çözecek DNS sunucusu | `1.1.1.1` |
+| `listen` | Yerel dinleme adresi | Linux `127.0.0.1:5399`, Windows `127.0.0.1:53` |
+| `panel` | Panel adresi (opsiyonel) | `https://panel.example.com` |
+| `auto_on` | Açılışta engelleme açık olsun | `true` |
 
 ```json
 {
@@ -112,6 +164,10 @@ sudo bash install-linux.sh                              # dnsguard
   "auto_on": true
 }
 ```
+
+Windows'ta `listen` değerini `127.0.0.1:53` yapın. `--on/--off` Linux'ta nftables
+kuralını yönetir; Windows'ta adaptör DNS'ini değiştirdiği için yönetici hakları
+gerekir.
 
 ## Aç/kapat
 
