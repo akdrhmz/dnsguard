@@ -1,0 +1,73 @@
+name: build
+
+on:
+  push:
+    tags: ['v*']
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  linux:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version: '1.26.11'
+          cache: true
+      - name: Qt6 bağımlılıkları
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq qt6-base-dev libgl1-mesa-dev pkg-config g++
+      - name: Vet ve test
+        run: go vet ./... && go test ./...
+      - name: Derle (Linux)
+        run: go build -trimpath -ldflags="-s -w" -o dist/dnsguard-linux-amd64 .
+      - uses: actions/upload-artifact@v4
+        with:
+          name: dnsguard-linux
+          path: dist/dnsguard-linux-amd64
+          if-no-files-found: error
+
+  windows:
+    runs-on: windows-latest
+    env:
+      CGO_ENABLED: '0'
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version: '1.26.11'
+          cache: true
+      - name: Derle (Windows)
+        run: go build -trimpath -ldflags="-s -w" -o dist/dnsguard-windows-amd64.exe .
+      - uses: actions/upload-artifact@v4
+        with:
+          name: dnsguard-windows
+          path: dist/dnsguard-windows-amd64.exe
+          if-no-files-found: error
+
+  release:
+    needs: [linux, windows]
+    if: startsWith(github.ref, 'refs/tags/v')
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          path: artifacts
+      - name: Topla ve özetle
+        run: |
+          mkdir -p out
+          find artifacts -type f -exec cp {} out/ \;
+          cd out && sha256sum * > SHA256SUMS && cat SHA256SUMS
+      - name: Release oluştur
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          NOTES=".release-notes-${{ github.ref_name }}.md"
+          if [ -f "$NOTES" ]; then ARGS="--notes-file $NOTES"; else ARGS="--generate-notes"; fi
+          gh release create "${GITHUB_REF_NAME}" out/* out/SHA256SUMS \
+            --title "dnsguard ${GITHUB_REF_NAME}" $ARGS
