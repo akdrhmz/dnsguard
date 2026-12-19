@@ -7,23 +7,16 @@ import (
 	"net/http"
 	"os"
 	"runtime"
-	"strings"
 	"time"
 )
 
 const settingsURL = "http://127.0.0.1:5380/"
 
+// startSettingsServer: yerel JSON köprüsü (yalnız 127.0.0.1). Ayar pencereleri
+// (Qt / Win32) ve CLI komutları çalışan süreçle bu dar API üzerinden konuşur.
+// Tarayıcı arayüzü (HTML/JS) yoktur.
 func startSettingsServer(app *App) {
 	mux := http.NewServeMux()
-
-	mux.HandleFunc("/", func(w http.ResponseWriter, r *http.Request) {
-		if r.URL.Path != "/" {
-			http.NotFound(w, r)
-			return
-		}
-		w.Header().Set("Content-Type", "text/html; charset=utf-8")
-		_, _ = w.Write([]byte(strings.ReplaceAll(settingsHTML, "{{VER}}", Version)))
-	})
 
 	mux.HandleFunc("/api/state", func(w http.ResponseWriter, r *http.Request) {
 		st := app.refresh()
@@ -38,6 +31,7 @@ func startSettingsServer(app *App) {
 			"stats":     app.GetStats(),
 			"error":     app.LastError(),
 			"os":        runtime.GOOS,
+			"blocklist": app.BlocklistCount(),
 		})
 	})
 
@@ -99,8 +93,8 @@ func startSettingsServer(app *App) {
 		upOK, upMsg := app.Test()
 		blocked, blockMsg := app.ProbeBlocked()
 		writeJSON(w, map[string]any{
-			"ok":      upOK,
-			"message": upMsg,
+			"ok":       upOK,
+			"message":  upMsg,
 			"upstream": map[string]any{"ok": upOK, "message": upMsg},
 			"filter":   map[string]any{"ok": blocked, "message": blockMsg},
 		})
@@ -108,6 +102,57 @@ func startSettingsServer(app *App) {
 
 	mux.HandleFunc("/api/diag", func(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, map[string]any{"lines": app.Diag()})
+	})
+
+	// Son sorgular (en yeni başta). POST ile temizlenir.
+	mux.HandleFunc("/api/querylog", func(w http.ResponseWriter, r *http.Request) {
+		if r.Method == http.MethodPost {
+			app.ClearQueryLog()
+			writeJSON(w, map[string]any{"ok": true})
+			return
+		}
+		ents := app.QueryLog()
+		lines := make([]string, 0, len(ents))
+		for _, e := range ents {
+			lines = append(lines, formatQueryLine(e))
+		}
+		writeJSON(w, map[string]any{"entries": ents, "lines": lines})
+	})
+
+	// Yerel kara liste (kural.txt) okuma/yazma.
+	mux.HandleFunc("/api/blocklist", func(w http.ResponseWriter, r *http.Request) {
+		if r.Method == http.MethodPost {
+			var in struct {
+				Text string `json:"text"`
+			}
+			if err := json.NewDecoder(r.Body).Decode(&in); err != nil {
+				http.Error(w, err.Error(), http.StatusBadRequest)
+				return
+			}
+			err := app.SaveBlocklist(in.Text)
+			writeJSON(w, map[string]any{"ok": err == nil, "count": app.BlocklistCount(), "error": errString(err)})
+			return
+		}
+		writeJSON(w, map[string]any{
+			"path":  blocklistPath(),
+			"text":  app.BlocklistText(),
+			"count": app.BlocklistCount(),
+		})
+	})
+
+	// Ayar penceresi: DNS'i değiştirilebilecek adaptör listesi.
+	mux.HandleFunc("/api/adapters", func(w http.ResponseWriter, r *http.Request) {
+		writeJSON(w, map[string]any{"adapters": listAdapters()})
+	})
+
+	// Tek sorgu tanısı: --query komutu ve ayar penceresi için.
+	mux.HandleFunc("/api/query", func(w http.ResponseWriter, r *http.Request) {
+		name := r.URL.Query().Get("name")
+		typ := r.URL.Query().Get("type")
+		if typ == "" {
+			typ = "A"
+		}
+		writeJSON(w, app.ExplainQuery(name, typ))
 	})
 
 	go func() {

@@ -130,3 +130,18 @@ func platformIcon(png []byte) []byte { return png }
 
 // attachConsole: Linux'ta gerek yok, süreç terminale zaten bağlı.
 func attachConsole() {}
+
+// listAdapters: Linux'ta nft yönlendirmesi adaptörden bağımsızdır; seçim listesi yok.
+func listAdapters() []string { return nil }
+
+// lanFirewall: Linux'ta güvenlik duvarı kuralı kullanıcıya bırakılır (README'de örnek).
+func lanFirewall(on bool, allow string) {}
+
+// platformHandoverRestart: güncelleme sonrası devri systemd kullanıcı servisine bırak.
+func platformHandoverRestart() bool {
+	if os.Getenv("INVOCATION_ID") == "" {
+		return false
+	}
+	_ = exec.Command("systemctl", "--user", "restart", "--no-block", "dnsguard").Run()
+	return true
+}

@@ -8,11 +8,14 @@ import (
 )
 
 type Config struct {
-	Upstream string `json:"upstream"` // DoH uç noktası, örn https://dns.example.com/dns-query
-	Listen   string `json:"listen"`   // yerel dinleme adresi
+	Upstream  string `json:"upstream"`  // DoH uç noktası, örn https://dns.example.com/dns-query
+	Listen    string `json:"listen"`    // yerel dinleme adresi
 	Bootstrap string `json:"bootstrap"` // DoH adresini çözmek için DNS (IP)
-	Panel    string `json:"panel"`      // istatistik paneli adresi (opsiyonel)
-	AutoOn   bool   `json:"auto_on"`    // açılışta engelleme açık olsun
+	Panel     string `json:"panel"`     // AdGuard paneli adresi (tarayıcıda açılır, opsiyonel)
+	AutoOn    bool   `json:"auto_on"`   // açılışta engelleme açık olsun
+	Adapter   string `json:"adapter"`   // Windows: DNS'i değiştirilecek adaptör adı; "" = ilk Up adaptör
+	LAN       bool   `json:"lan"`       // LAN modu: 0.0.0.0:53 dinle, izinli istemcilere cevap ver
+	LANAllow  string `json:"lan_allow"` // izinli CIDR'ler (virgülle); "" = özel ağlar
 }
 
 func defaultConfig() Config {
@@ -29,12 +32,21 @@ func defaultConfig() Config {
 	}
 }
 
-func configPath() string {
+func configDir() string {
 	if runtime.GOOS == "windows" {
-		return filepath.Join(os.Getenv("APPDATA"), "dnsguard", "config.json")
+		return filepath.Join(os.Getenv("APPDATA"), "dnsguard")
 	}
 	home, _ := os.UserHomeDir()
-	return filepath.Join(home, ".config", "dnsguard", "config.json")
+	return filepath.Join(home, ".config", "dnsguard")
+}
+
+func configPath() string {
+	return filepath.Join(configDir(), "config.json")
+}
+
+// blocklistPath: yerel kara liste dosyası (satır başına bir alan adı).
+func blocklistPath() string {
+	return filepath.Join(configDir(), "kural.txt")
 }
 
 func loadConfig() Config {

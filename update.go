@@ -4,6 +4,7 @@ package main
 // Token sırası: GITHUB_TOKEN/DNSGUARD_TOKEN ortam değişkeni, sonra ~/.git-credentials.
 
 import (
+	"archive/zip"
 	"encoding/json"
 	"fmt"
 	"io"
@@ -13,6 +14,8 @@ import (
 	"runtime"
 	"strings"
 	"time"
+
+	"github.com/getlantern/systray"
 )
 
 const relAPI = "https://api.github.com/repos/akdrhmz/dnsguard/releases/latest"
@@ -86,9 +89,9 @@ func httpJSON(url, token string, out any) error {
 
 func assetName() string {
 	if runtime.GOOS == "windows" {
-		return "dnsguard.exe"
+		return "dnsguard-windows-amd64.zip"
 	}
-	return "dnsguard-linux"
+	return "dnsguard-linux-amd64"
 }
 
 func fetchRelease() (*release, string, error) {
@@ -154,6 +157,35 @@ func selfUpdate() (string, error) {
 	if err != nil {
 		return "", err
 	}
+
+	if runtime.GOOS == "windows" {
+		// Windows: sürüm bir zip (dnsguard.exe + Qt6 DLL'leri + platform eklentileri).
+		zipPath := filepath.Join(filepath.Dir(exe), "dnsguard-guncelle.zip")
+		f, err := os.OpenFile(zipPath, os.O_CREATE|os.O_WRONLY|os.O_TRUNC, 0o644)
+		if err != nil {
+			return "", err
+		}
+		n, err := io.Copy(f, io.LimitReader(resp.Body, 200<<20))
+		cerr := f.Close()
+		if err != nil {
+			_ = os.Remove(zipPath)
+			return "", err
+		}
+		if cerr != nil {
+			return "", cerr
+		}
+		if n < 1<<20 {
+			_ = os.Remove(zipPath)
+			return "", fmt.Errorf("indirilen dosya çok küçük (%d bayt)", n)
+		}
+		files, err := installZipUpdate(zipPath, filepath.Dir(exe))
+		_ = os.Remove(zipPath)
+		if err != nil {
+			return "", err
+		}
+		return fmt.Sprintf("v%s → %s kuruldu (%d dosya); yeniden başlatılıyor", Version, rel.Tag, files), nil
+	}
+
 	tmp := exe + ".yeni"
 	f, err := os.OpenFile(tmp, os.O_CREATE|os.O_WRONLY|os.O_TRUNC, 0o755)
 	if err != nil {
@@ -181,4 +213,104 @@ func selfUpdate() (string, error) {
 		}
 	}
 	return fmt.Sprintf("v%s → %s kuruldu (%d bayt); yeniden başlatınca etkin", Version, rel.Tag, n), nil
+}
+
+// installZipUpdate: zip'i çıkarır ve hedef dizindeki dosyaların yerine koyar.
+// Çalışan exe/DLL'ler Windows'ta değiştirilemez ama yeniden adlandırılabilir:
+// önce hedef ".eski" yapılır, sonra yeni dosya yerine taşınır.
+func installZipUpdate(zipPath, dir string) (int, error) {
+	zr, err := zip.OpenReader(zipPath)
+	if err != nil {
+		return 0, fmt.Errorf("zip açılamadı: %w", err)
+	}
+	defer zr.Close()
+	stage, err := os.MkdirTemp(dir, ".guncelle-")
+	if err != nil {
+		return 0, err
+	}
+	defer os.RemoveAll(stage)
+	for _, f := range zr.File {
+		if f.FileInfo().IsDir() {
+			continue
+		}
+		rel := filepath.Clean(filepath.FromSlash(f.Name))
+		if strings.HasPrefix(rel, "..") || filepath.IsAbs(rel) {
+			continue
+		}
+		out := filepath.Join(stage, rel)
+		if err := os.MkdirAll(filepath.Dir(out), 0o755); err != nil {
+			return 0, err
+		}
+		rc, err := f.Open()
+		if err != nil {
+			return 0, err
+		}
+		w, err := os.OpenFile(out, os.O_CREATE|os.O_WRONLY|os.O_TRUNC, 0o755)
+		if err != nil {
+			_ = rc.Close()
+			return 0, err
+		}
+		_, cpErr := io.Copy(w, rc)
+		_ = rc.Close()
+		cErr := w.Close()
+		if cpErr != nil {
+			return 0, cpErr
+		}
+		if cErr != nil {
+			return 0, cErr
+		}
+	}
+	count := 0
+	err = filepath.Walk(stage, func(p string, info os.FileInfo, werr error) error {
+		if werr != nil {
+			return werr
+		}
+		if info.IsDir() {
+			return nil
+		}
+		r, _ := filepath.Rel(stage, p)
+		dst := filepath.Join(dir, r)
+		if err := os.MkdirAll(filepath.Dir(dst), 0o755); err != nil {
+			return err
+		}
+		_ = os.Remove(dst + ".eski")
+		if _, err := os.Stat(dst); err == nil {
+			if err := os.Rename(dst, dst+".eski"); err != nil {
+				return fmt.Errorf("%s değiştirilemedi: %w", r, err)
+			}
+		}
+		if err := os.Rename(p, dst); err != nil {
+			return fmt.Errorf("%s taşınamadı: %w", r, err)
+		}
+		count++
+		return nil
+	})
+	return count, err
+}
+
+// restartAfterUpdate: güncelleme sonrası yeni ikiliyi devreye alır.
+//   - Windows: Görev Zamanlayıcı görevi yeniden başlatılır (yeni süreç görev altında
+//     açılır; görev çocuk süreçleri kendi kapanınca sonlanır, bu yüzden bu yol şart).
+//   - Linux: systemd kullanıcı servisi varsa devir systemd'ye bırakılır; yoksa yeni
+//     süreç başlatılıp bu kopya kapatılır.
+func restartAfterUpdate() {
+	if platformHandoverRestart() {
+		go func() { time.Sleep(1200 * time.Millisecond); systray.Quit(); os.Exit(0) }()
+		return
+	}
+	exe, err := os.Executable()
+	if err != nil {
+		return
+	}
+	cmd := command(exe)
+	cmd.Env = append(os.Environ(), "DNSGUARD_RESTART=1")
+	detach(cmd)
+	if err := cmd.Start(); err != nil {
+		return
+	}
+	go func() {
+		time.Sleep(400 * time.Millisecond)
+		systray.Quit()
+		os.Exit(0)
+	}()
 }

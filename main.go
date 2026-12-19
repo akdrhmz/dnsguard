@@ -6,6 +6,7 @@ import (
 	"image"
 	"image/color"
 	"image/png"
+	"net/url"
 	"os"
 	"os/exec"
 	"strings"
@@ -98,6 +99,8 @@ func main() {
 		runSettings()
 	case "--settings-ui":
 		runSettingsWindow()
+	case "--query":
+		runQuery(os.Args[2:])
 	case "--daemon", "--serve":
 		if release, err := acquireLock(); err != nil {
 			fmt.Println(err)
@@ -210,29 +213,109 @@ func runSettings() {
 	if !apiAlive() {
 		_ = startDaemon()
 		if !waitAPI(10 * time.Second) {
-			fmt.Println("ayar paneli açılamadı")
+			fmt.Println("ayar penceresi açılamadı: dnsguard çalışmıyor")
 			return
 		}
 	}
 	spawnSettingsUI()
-	fmt.Println("panel:", settingsURL)
 }
 
-// spawnSettingsUI: native Qt ayar penceresini ayrı süreçte açar; olmazsa tarayıcıya düşer.
+// spawnSettingsUI: native ayar penceresini (Linux Qt / Windows Win32) ayrı süreçte açar.
 func spawnSettingsUI() {
 	exe, err := os.Executable()
 	if err != nil {
-		openBrowser(settingsURL)
+		fmt.Println("ayar penceresi açılamadı:", err)
 		return
 	}
 	cmd := command(exe, "--settings-ui")
 	detach(cmd)
 	if err := cmd.Start(); err != nil {
-		openBrowser(settingsURL)
+		fmt.Println("ayar penceresi açılamadı:", err)
 		return
 	}
 	// çocuk süreci bekle: aksi hâlde her açılışta zombi süreç birikir
 	go func() { _ = cmd.Wait() }()
+}
+
+// runQuery: dnsguard --query example.com [A|AAAA|TXT] — çalışan örneğe sorar.
+func runQuery(args []string) {
+	if len(args) == 0 {
+		fmt.Println("kullanım: dnsguard --query <alan.adı> [A|AAAA|TXT]")
+		return
+	}
+	name := args[0]
+	typ := "A"
+	if len(args) > 1 {
+		typ = strings.ToUpper(args[1])
+	}
+	if !apiAlive() {
+		// çalışan örnek yok: doğrudan bu süreçte bak (upstream + yerel kural)
+		res := NewApp().ExplainQuery(name, typ)
+		printQueryResult(res)
+		return
+	}
+	st, err := apiGet("/api/query?name=" + url.QueryEscape(name) + "&type=" + url.QueryEscape(typ))
+	if err != nil {
+		fmt.Println("sorgu hatası:", err)
+		return
+	}
+	printQueryResult(ExplainQueryResult{
+		Name:      mapStr(st, "name"),
+		Type:      mapStr(st, "type"),
+		Source:    mapStr(st, "source"),
+		Blocked:   asBool(st["blocked"]),
+		Rcode:     mapStr(st, "rcode"),
+		Ms:        int64(numVal(st["ms"])),
+		Error:     mapStr(st, "error"),
+		Addresses: strList(st["addresses"]),
+	})
+}
+
+func printQueryResult(r ExplainQueryResult) {
+	fmt.Printf("sorgu : %s (%s)\n", r.Name, r.Type)
+	switch r.Source {
+	case "kural":
+		fmt.Println("kaynak: yerel kara liste (kural.txt) → ENGELLİ")
+	default:
+		fmt.Printf("kaynak: %s", r.Source)
+		if r.Source == "doh" {
+			fmt.Printf(" (%d ms)", r.Ms)
+		}
+		fmt.Println()
+	}
+	if r.Error != "" {
+		fmt.Println("hata  :", r.Error)
+	}
+	if r.Rcode != "" {
+		fmt.Println("yanıt :", r.Rcode)
+	}
+	if len(r.Addresses) > 0 {
+		fmt.Println("kayıt :", strings.Join(r.Addresses, ", "))
+	}
+	if r.Blocked {
+		fmt.Println("sonuç : ENGELLİ (0.0.0.0 / ::)")
+	}
+}
+
+func asBool(v any) bool {
+	b, _ := v.(bool)
+	return b
+}
+
+func numVal(v any) float64 {
+	f, _ := v.(float64)
+	return f
+}
+
+func strList(v any) []string {
+	arr, _ := v.([]any)
+	out := make([]string, 0, len(arr))
+	for _, e := range arr {
+		if s, ok := e.(string); ok {
+			out = append(out, s)
+		}
+	}
+	return out
 }
 
 func runDaemon() {
@@ -271,7 +354,8 @@ func refreshTray(app *App) {
 		}
 	}
 	systray.SetIcon(iconBytes(c))
-	tip := "Reklam engelleme: " + st
+	s := app.GetStats()
+	tip := fmt.Sprintf("Reklam engelleme: %s · %d sorgu / %d engel", st, s.Queries, s.Blocked)
 	if trayNote != "" {
 		tip += "\n" + trayNote
 	}
@@ -296,8 +380,7 @@ func runTray() {
 		miRestart := systray.AddMenuItem("Yeniden başlat", "Proxy'i ve yönlendirmeyi tazele")
 		systray.AddSeparator()
 		miPanel := systray.AddMenuItem("AdGuard paneli", "AdGuard panelini aç")
-		miSettings := systray.AddMenuItem("Ayarlar…", "Ayar penceresini aç (Qt)")
-		miWeb := systray.AddMenuItem("Web panel (127.0.0.1:5380)", "Ayar panelini tarayıcıda aç")
+		miSettings := systray.AddMenuItem("Ayarlar…", "Ayar penceresini aç")
 		miDiag := systray.AddMenuItem("Tanı bilgisi", "Durum özeti")
 		miAbout := systray.AddMenuItem("Hakkında — v"+Version, "Sürüm, kaynak ve iletişim")
 		miUpd := systray.AddMenuItem("Güncelle", "Yeni sürümü indir ve kur")
@@ -307,16 +390,27 @@ func runTray() {
 
 		go app.watchdog()
 
-		// Otomatik güncelleme kontrolü: açılıştan 90 sn sonra, sonra günde bir.
+		// Otomatik güncelleme: açılıştan 90 sn sonra, sonra günde bir kez kontrol.
+		// Yeni sürüm varsa sessizce indirilir, kurulur ve uygulama kendini yeniler.
 		go func() {
 			time.Sleep(90 * time.Second)
 			for {
 				if latest, newer, err := checkUpdate(); err == nil && newer {
 					miUpd.SetTitle("Güncelle — " + latest)
 					miUpd.Show()
-					trayNote = "yeni sürüm " + latest + " hazır"
-					notify("dnsguard", "Yeni sürüm "+latest+" hazır — tepsi menüsünden güncelleyin")
+					trayNote = "yeni sürüm " + latest + " indiriliyor…"
 					refreshTray(app)
+					out, err := selfUpdate()
+					if err != nil {
+						notify("dnsguard güncelleme", "otomatik güncelleme başarısız: "+err.Error())
+					} else {
+						trayNote = out + " · yeniden başlatılıyor"
+						notify("dnsguard güncelleme", out+" — yeniden başlatılıyor")
+						refreshTray(app)
+						time.Sleep(1200 * time.Millisecond)
+						restartAfterUpdate()
+						return
+					}
 				}
 				time.Sleep(24 * time.Hour)
 			}
@@ -374,8 +468,6 @@ func runTray() {
 				}
 			case <-miSettings.ClickedCh:
 				spawnSettingsUI()
-			case <-miWeb.ClickedCh:
-				openBrowser(settingsURL)
 			case <-miDiag.ClickedCh:
 				go func() {
 					miSt.SetTitle("Durum: tanı alınıyor…")
@@ -385,7 +477,7 @@ func runTray() {
 					refreshTray(app)
 				}()
 			case <-miAbout.ClickedCh:
-				openBrowser(settingsURL + "#about")
+				openBrowser("https://github.com/akdrhmz/dnsguard")
 			case <-miUpd.ClickedCh:
 				go func() {
 					miSt.SetTitle("Durum: güncelleniyor…")
@@ -395,7 +487,11 @@ func runTray() {
 					} else {
 						miUpd.Hide()
 						trayNote = out
-						notify("dnsguard güncelleme", out+" — değişiklik için uygulamayı yeniden başlatın")
+						notify("dnsguard güncelleme", out+" — yeniden başlatılıyor")
+						refreshTray(app)
+						time.Sleep(1200 * time.Millisecond)
+						restartAfterUpdate()
+						return
 					}
 					refreshTray(app)
 				}()

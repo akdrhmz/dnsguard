@@ -5,9 +5,11 @@ import (
 	"os"
 	"path/filepath"
 	"syscall"
+	"time"
 )
 
 // acquireLock: tek örnek garantisi. Kilit başka süreçte ise hata döner.
+// Güncelleme devrinde (DNSGUARD_RESTART=1) eski kopya kısa süre yaşayabilir.
 func acquireLock() (func(), error) {
 	dir := filepath.Join(os.TempDir(), "dnsguard-"+fmt.Sprint(os.Getuid()))
 	if err := os.MkdirAll(dir, 0o700); err != nil {
@@ -18,7 +20,18 @@ func acquireLock() (func(), error) {
 	if err != nil {
 		return nil, err
 	}
-	if err := syscall.Flock(int(f.Fd()), syscall.LOCK_EX|syscall.LOCK_NB); err != nil {
+	wait := os.Getenv("DNSGUARD_RESTART") == "1"
+	var flockErr error
+	for i := 0; i < 20; i++ {
+		if flockErr = syscall.Flock(int(f.Fd()), syscall.LOCK_EX|syscall.LOCK_NB); flockErr == nil {
+			break
+		}
+		if !wait {
+			break
+		}
+		time.Sleep(300 * time.Millisecond)
+	}
+	if flockErr != nil {
 		_ = f.Close()
 		return nil, fmt.Errorf("başka bir dnsguard çalışıyor")
 	}

@@ -36,23 +36,25 @@ func platformIcon(pngData []byte) []byte {
 	return append(ico, pngData...)
 }
 
+const psSelAdapter = `$a = $null
+if ($env:DNSGUARD_ADAPTER) { $a = Get-NetAdapter -Name $env:DNSGUARD_ADAPTER -ErrorAction SilentlyContinue }
+if (-not $a) { $a = Get-NetAdapter | Where-Object { $_.Status -eq 'Up' } | Sort-Object ifIndex | Select-Object -First 1 }
+if (-not $a) { exit 1 }`
+
 const psSetDNS = `$ErrorActionPreference='SilentlyContinue'
-$a = Get-NetAdapter | Where-Object { $_.Status -eq 'Up' } | Sort-Object ifIndex | Select-Object -First 1
-if (-not $a) { exit 1 }
+` + psSelAdapter + `
 Set-DnsClientServerAddress -InterfaceIndex $a.ifIndex -ServerAddresses %s
 Clear-DnsClientCache
 Write-Output $a.Name`
 
 const psResetDNS = `$ErrorActionPreference='SilentlyContinue'
-$a = Get-NetAdapter | Where-Object { $_.Status -eq 'Up' } | Sort-Object ifIndex | Select-Object -First 1
-if (-not $a) { exit 1 }
+` + psSelAdapter + `
 Set-DnsClientServerAddress -InterfaceIndex $a.ifIndex -ResetServerAddresses
 Clear-DnsClientCache
 Write-Output $a.Name`
 
 const psDnsState = `$ErrorActionPreference='SilentlyContinue'
-$a = Get-NetAdapter | Where-Object { $_.Status -eq 'Up' } | Sort-Object ifIndex | Select-Object -First 1
-if (-not $a) { 'False'; exit 0 }
+` + psSelAdapter + `
 $s = (Get-DnsClientServerAddress -InterfaceIndex $a.ifIndex -AddressFamily IPv4).ServerAddresses
 $s6 = @((Get-DnsClientServerAddress -InterfaceIndex $a.ifIndex -AddressFamily IPv6).ServerAddresses)
 if ($s -contains '127.0.0.1' -and ($s6.Count -eq 0 -or $s6 -contains '::1')) { 'True' } else { 'False' }`
@@ -87,26 +89,75 @@ func platformEnable(cfg Config) error {
 		list += ",'::1'"
 	}
 	script := fmt.Sprintf(psSetDNS, list)
-	if out, err := hiddenCmd("powershell", "-NoProfile", "-Command", script).CombinedOutput(); err != nil {
+	cmd := hiddenCmd("powershell", "-NoProfile", "-Command", script)
+	cmd.Env = append(os.Environ(), "DNSGUARD_ADAPTER="+cfg.Adapter)
+	if out, err := cmd.CombinedOutput(); err != nil {
 		return fmt.Errorf("DNS ayarlanamadı: %v %s", err, strings.TrimSpace(string(out)))
 	}
+	lanFirewall(cfg.LAN, cfg.LANAllow)
 	return nil
 }
 
 func platformDisable(cfg Config) error {
-	if out, err := hiddenCmd("powershell", "-NoProfile", "-Command", psResetDNS).CombinedOutput(); err != nil {
+	cmd := hiddenCmd("powershell", "-NoProfile", "-Command", psResetDNS)
+	cmd.Env = append(os.Environ(), "DNSGUARD_ADAPTER="+cfg.Adapter)
+	if out, err := cmd.CombinedOutput(); err != nil {
 		return fmt.Errorf("DNS geri alınamadı: %v %s", err, strings.TrimSpace(string(out)))
 	}
+	lanFirewall(false, "")
 	return nil
 }
 
-// platformEnabled: adaptörün DNS'i 127.0.0.1'e bakıyor mu?
+// platformEnabled: seçilen adaptörün DNS'i 127.0.0.1 / ::1'e bakıyor mu?
 func platformEnabled(cfg Config) (bool, error) {
-	out, err := hiddenCmd("powershell", "-NoProfile", "-Command", psDnsState).CombinedOutput()
+	cmd := hiddenCmd("powershell", "-NoProfile", "-Command", psDnsState)
+	cmd.Env = append(os.Environ(), "DNSGUARD_ADAPTER="+cfg.Adapter)
+	out, err := cmd.CombinedOutput()
 	if err != nil {
 		return false, nil
 	}
 	return strings.Contains(strings.ToLower(string(out)), "true"), nil
+}
+
+// lanFirewall: LAN modu için Windows Güvenlik Duvarı'nda 53/udp+tcp gelen kuralı.
+func lanFirewall(on bool, allow string) {
+	const rule = "dnsguard LAN DNS"
+	_ = hiddenCmd("netsh", "advfirewall", "firewall", "delete", "rule", "name="+rule).Run()
+	if !on {
+		return
+	}
+	remote := "localsubnet"
+	if a := strings.TrimSpace(allow); a != "" {
+		clean := strings.Map(func(r rune) rune {
+			if r >= '0' && r <= '9' || r == '.' || r == ':' || r == '/' || r == ',' || r == ' ' {
+				return r
+			}
+			return -1
+		}, a)
+		if strings.TrimSpace(clean) != "" {
+			remote = strings.ReplaceAll(strings.TrimSpace(clean), " ", ",")
+		}
+	}
+	for _, proto := range []string{"UDP", "TCP"} {
+		_ = hiddenCmd("netsh", "advfirewall", "firewall", "add", "rule", "name="+rule,
+			"dir=in", "action=allow", "protocol="+proto, "localport=53", "remoteip="+remote).Run()
+	}
+}
+
+// listAdapters: Up durumdaki ağ adaptörlerinin adları (ayar penceresindeki liste için).
+func listAdapters() []string {
+	out, err := hiddenCmd("powershell", "-NoProfile", "-Command",
+		`Get-NetAdapter | Where-Object { $_.Status -eq 'Up' } | Sort-Object ifIndex | ForEach-Object { $_.Name }`).CombinedOutput()
+	if err != nil {
+		return nil
+	}
+	var names []string
+	for _, l := range strings.Split(string(out), "\n") {
+		if l = strings.TrimSpace(l); l != "" {
+			names = append(names, l)
+		}
+	}
+	return names
 }
 
 func platformAutostart() bool {
@@ -167,4 +218,10 @@ func attachConsole() {
 		os.Stdout = f
 		os.Stderr = f
 	}
+}
+
+// platformHandoverRestart: dnsguard görevini yeniden başlatır. Görev çocuk süreçleri
+// kendi kapanınca sonlandığı için güncelleme sonrası devir böyle yapılır.
+func platformHandoverRestart() bool {
+	return hiddenCmd("schtasks", "/Run", "/TN", "dnsguard").Run() == nil
 }

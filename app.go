@@ -3,6 +3,8 @@ package main
 import (
 	"fmt"
 	"net"
+	"net/netip"
+	"runtime"
 	"strings"
 	"sync"
 	"time"
@@ -12,7 +14,7 @@ import (
 
 // Version — uygulama sürümü (tepsi, panel ve --status çıktısında görünür).
 // const değil: derlemede `-X main.Version=...` ile test sürümü verilebilsin.
-var Version = "0.3.6"
+var Version = "0.4.0"
 
 type KV struct {
 	Name  string `json:"name"`
@@ -46,6 +48,9 @@ type App struct {
 	cache *dnsCache
 	sf    *flightGroup
 	top   *topCounter
+
+	qlog *queryLog
+	blk  *blockList
 }
 
 func NewApp() *App {
@@ -57,6 +62,8 @@ func NewApp() *App {
 		cache: newDNSCache(),
 		sf:    newFlightGroup(),
 		top:   newTopCounter(),
+		qlog:  newQueryLog(200),
+		blk:   newBlockList(blocklistPath()),
 	}
 	a.enabled, _ = platformEnabled(cfg)
 	return a
@@ -72,10 +79,29 @@ func (a *App) handle(w dns.ResponseWriter, r *dns.Msg) {
 		return
 	}
 	q := r.Question[0]
+	start := time.Now()
+
+	// LAN modu: izinli olmayan istemcilere cevap verme.
+	if !a.clientAllowed(w.RemoteAddr()) {
+		m := new(dns.Msg)
+		m.SetRcode(r, dns.RcodeRefused)
+		_ = w.WriteMsg(m)
+		return
+	}
+
+	// Yerel kara liste (kural.txt): kendisi ya da alt alan adı.
+	if a.blk.matches(q.Name) {
+		m := a.localBlockResponse(r, q)
+		a.count(q, m)
+		a.logQuery(q, m, "kural", start)
+		_ = w.WriteMsg(m)
+		return
+	}
 
 	if cached, ok := a.cache.get(q); ok {
 		cached.Id = r.Id
 		a.count(q, cached)
+		a.logQuery(q, cached, "önbellek", start)
 		_ = w.WriteMsg(cached)
 		return
 	}
@@ -93,6 +119,7 @@ func (a *App) handle(w dns.ResponseWriter, r *dns.Msg) {
 		a.lastErr = err.Error()
 		a.queries++
 		a.mu.Unlock()
+		a.logQuery(q, nil, "hata", start)
 		m := new(dns.Msg)
 		m.SetRcode(r, dns.RcodeServerFailure)
 		_ = w.WriteMsg(m)
@@ -101,7 +128,120 @@ func (a *App) handle(w dns.ResponseWriter, r *dns.Msg) {
 	out := resp.Copy()
 	out.Id = r.Id
 	a.count(q, out)
+	a.logQuery(q, out, "doh", start)
 	_ = w.WriteMsg(out)
+}
+
+// localBlockResponse: yerel kural isabeti — A için 0.0.0.0, AAAA için ::, diğer tipler NXDOMAIN.
+func (a *App) localBlockResponse(r *dns.Msg, q dns.Question) *dns.Msg {
+	m := new(dns.Msg)
+	m.SetReply(r)
+	m.RecursionAvailable = true
+	switch q.Qtype {
+	case dns.TypeA:
+		m.Answer = append(m.Answer, &dns.A{
+			Hdr: dns.RR_Header{Name: q.Name, Rrtype: dns.TypeA, Class: dns.ClassINET, Ttl: 60},
+			A:   net.IPv4zero,
+		})
+	case dns.TypeAAAA:
+		m.Answer = append(m.Answer, &dns.AAAA{
+			Hdr:  dns.RR_Header{Name: q.Name, Rrtype: dns.TypeAAAA, Class: dns.ClassINET, Ttl: 60},
+			AAAA: net.IPv6zero,
+		})
+	default:
+		m.Rcode = dns.RcodeNameError
+	}
+	return m
+}
+
+func (a *App) logQuery(q dns.Question, m *dns.Msg, source string, start time.Time) {
+	if a.qlog == nil {
+		return
+	}
+	e := QEntry{
+		Time:   start,
+		Name:   q.Name,
+		Type:   dns.TypeToString[q.Qtype],
+		Source: source,
+		Ms:     time.Since(start).Milliseconds(),
+	}
+	if e.Type == "" {
+		e.Type = fmt.Sprintf("T%d", q.Qtype)
+	}
+	if m != nil {
+		e.Blocked = isBlocked(m)
+	}
+	a.qlog.add(e)
+}
+
+// ---- LAN erişim denetimi ----
+
+func remoteIP(addr net.Addr) netip.Addr {
+	switch v := addr.(type) {
+	case *net.UDPAddr:
+		if v == nil {
+			return netip.Addr{}
+		}
+		if a, ok := netip.AddrFromSlice(v.IP); ok {
+			return a.Unmap()
+		}
+	case *net.TCPAddr:
+		if v == nil {
+			return netip.Addr{}
+		}
+		if a, ok := netip.AddrFromSlice(v.IP); ok {
+			return a.Unmap()
+		}
+	}
+	return netip.Addr{}
+}
+
+func (a *App) clientAllowed(addr net.Addr) bool {
+	cfg := a.Config()
+	if !cfg.LAN {
+		return true // yalnız loopback dinleniyor
+	}
+	ip := remoteIP(addr)
+	if !ip.IsValid() {
+		return false
+	}
+	if ip.IsLoopback() {
+		return true
+	}
+	for _, n := range allowNets(cfg.LANAllow) {
+		if n.Contains(ip) {
+			return true
+		}
+	}
+	return false
+}
+
+// allowNets: "lan_allow" CIDR listesi; boşsa özel ağlar.
+func allowNets(list string) []netip.Prefix {
+	if strings.TrimSpace(list) == "" {
+		list = "192.168.0.0/16,10.0.0.0/8,172.16.0.0/12,100.64.0.0/10,169.254.0.0/16"
+	}
+	var out []netip.Prefix
+	for _, f := range strings.FieldsFunc(list, func(r rune) bool { return r == ',' || r == ' ' || r == ';' }) {
+		f = strings.TrimSpace(f)
+		if f == "" {
+			continue
+		}
+		if !strings.Contains(f, "/") {
+			if ip, err := netip.ParseAddr(f); err == nil {
+				bits := 32
+				if ip.Is6() {
+					bits = 128
+				}
+				out = append(out, netip.PrefixFrom(ip.Unmap(), bits))
+			}
+			continue
+		}
+		if p, err := netip.ParsePrefix(f); err == nil {
+			out = append(out, p.Masked())
+		}
+	}
+	return out
 }
 
 // count: sayaçlar + "en çok engellenen" listesi.
@@ -145,13 +285,29 @@ func (a *App) startServer() error {
 	if a.running {
 		return nil
 	}
-	a.udp = &dns.Server{Addr: a.cfg.Listen, Net: "udp", Handler: dns.HandlerFunc(a.handle)}
-	a.tcp = &dns.Server{Addr: a.cfg.Listen, Net: "tcp", Handler: dns.HandlerFunc(a.handle)}
+	listen := a.cfg.Listen
+	dualStack := a.cfg.LAN && runtime.GOOS == "windows"
+	if dualStack {
+		// Windows LAN: tek soket tüm arayüzlerde (yerel loopback + LAN).
+		listen = ":53"
+	}
+	a.udp = &dns.Server{Addr: listen, Net: "udp", Handler: dns.HandlerFunc(a.handle)}
+	a.tcp = &dns.Server{Addr: listen, Net: "tcp", Handler: dns.HandlerFunc(a.handle)}
 	servers := []*dns.Server{a.udp, a.tcp}
-	// Windows: adaptörün IPv6 DNS'i ::1'e bakabilir; 127.0.0.1 dinleyicisi ::1'e cevap vermez.
-	if alt := ipv6LoopbackAddr(a.cfg.Listen); alt != "" {
-		u := &dns.Server{Addr: alt, Net: "udp", Handler: dns.HandlerFunc(a.handle)}
-		t := &dns.Server{Addr: alt, Net: "tcp", Handler: dns.HandlerFunc(a.handle)}
+	if !dualStack {
+		// Windows: adaptörün IPv6 DNS'i ::1'e bakar; aynı portu IPv6 loopback'te de dinle.
+		if alt := ipv6LoopbackAddr(listen); alt != "" {
+			u := &dns.Server{Addr: alt, Net: "udp", Handler: dns.HandlerFunc(a.handle)}
+			t := &dns.Server{Addr: alt, Net: "tcp", Handler: dns.HandlerFunc(a.handle)}
+			a.extra = append(a.extra, u, t)
+			servers = append(servers, u, t)
+		}
+	}
+	if a.cfg.LAN && !dualStack {
+		// LAN istemcileri için 0.0.0.0:53 (Linux'ta yerel nft yönlendirmesi
+		// 127.0.0.1:<listen> üzerinde kalmaya devam eder).
+		u := &dns.Server{Addr: ":53", Net: "udp", Handler: dns.HandlerFunc(a.handle)}
+		t := &dns.Server{Addr: ":53", Net: "tcp", Handler: dns.HandlerFunc(a.handle)}
 		a.extra = append(a.extra, u, t)
 		servers = append(servers, u, t)
 	}
@@ -333,6 +489,8 @@ func (a *App) Diag() []string {
 		fmt.Sprintf("upstream      : %s", cfg.Upstream),
 		fmt.Sprintf("bootstrap     : %s", cfg.Bootstrap),
 		fmt.Sprintf("açılışta açık : %s", evetHayir(autostart)),
+		fmt.Sprintf("yerel kural   : %d (%s)", a.BlocklistCount(), blocklistPath()),
+		fmt.Sprintf("LAN modu      : %s", evetHayir(cfg.LAN)),
 		fmt.Sprintf("sorgu/engel   : %d / %d", stats.Queries, stats.Blocked),
 		fmt.Sprintf("son hata      : %s", nz(a.LastError())),
 	}

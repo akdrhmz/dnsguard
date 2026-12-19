@@ -33,21 +33,25 @@ jobs:
           if-no-files-found: error
 
   windows:
-    runs-on: windows-latest
-    env:
-      CGO_ENABLED: '0'
+    # Qt6 penceresi Windows'ta da kullanılıyor: mingw64 + Qt6 ile çapraz derleme.
+    runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@v4
-      - uses: actions/setup-go@v5
-        with:
-          go-version: '1.26.11'
-          cache: true
-      - name: Derle (Windows)
-        run: go build -trimpath -ldflags="-s -w -H=windowsgui" -o dist/dnsguard-windows-amd64.exe .
+      - name: Çapraz derleme imajı
+        run: docker build -t dnsguard-win -f docker/win64-qt6.Dockerfile .
+      - name: Derle ve paketle (Windows, Qt6)
+        run: |
+          mkdir -p dist
+          docker run --rm -v "$PWD":/src -w /src dnsguard-win bash -c '
+            set -euo pipefail
+            go build -trimpath -ldflags="-s -w -H=windowsgui" -o dist/dnsguard.exe .
+            chmod +x docker/pack-windows.sh
+            bash docker/pack-windows.sh dist
+          '
       - uses: actions/upload-artifact@v4
         with:
           name: dnsguard-windows
-          path: dist/dnsguard-windows-amd64.exe
+          path: dist/dnsguard-windows-amd64.zip
           if-no-files-found: error
 
   release:

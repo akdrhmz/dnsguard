@@ -1,12 +1,17 @@
 # dnsguard Windows kurulumu (yönetici PowerShell)
-# dnsguard.exe dosyasını C:\dnsguard klasörüne kopyalar, oturum açılışında başlatır.
+# dnsguard-windows-amd64.zip dosyasını C:\dnsguard klasörüne açar, oturum açılışında başlatır.
+param(
+  [string]$Zip = ""
+)
 $ErrorActionPreference = 'Stop'
 $dir = 'C:\dnsguard'
+if (-not $Zip) {
+  $cand = Join-Path $PSScriptRoot 'dnsguard-windows-amd64.zip'
+  if (Test-Path $cand) { $Zip = $cand }
+}
+if (-not $Zip -or -not (Test-Path $Zip)) { throw 'dnsguard-windows-amd64.zip bulunamadi (Releases sayfasindan indirin)' }
 New-Item -ItemType Directory -Force -Path $dir | Out-Null
-$exe = Join-Path $PSScriptRoot 'dnsguard.exe'
-if (-not (Test-Path $exe)) { $exe = (Get-ChildItem -Recurse -Filter dnsguard.exe | Select-Object -First 1).FullName }
-if (-not $exe) { throw 'dnsguard.exe bulunamadi' }
-Copy-Item $exe (Join-Path $dir 'dnsguard.exe') -Force
+Expand-Archive -Path $Zip -DestinationPath $dir -Force
 
 schtasks /Delete /TN 'dnsguard' /F 2>$null | Out-Null
 schtasks /Create /TN 'dnsguard' /TR "`"$dir\dnsguard.exe`"" /SC ONLOGON /RL HIGHEST /F | Out-Null
