@@ -13,4 +13,5 @@ ENV CC=x86_64-w64-mingw32-gcc \
     GOOS=windows \
     CGO_ENABLED=1 \
     GOTOOLCHAIN=auto \
+    GOSUMDB=sum.golang.org \
     PKG_CONFIG_PATH=/usr/x86_64-w64-mingw32/sys-root/mingw/lib/pkgconfig/
