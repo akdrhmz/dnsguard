@@ -61,13 +61,18 @@ func iconBytes(c color.RGBA) []byte {
 	}
 	var buf bytes.Buffer
 	_ = png.Encode(&buf, img)
-	return buf.Bytes()
+	return platformIcon(buf.Bytes())
 }
 
 func main() {
 	arg := ""
 	if len(os.Args) > 1 {
 		arg = os.Args[1]
+	}
+	// CLI komutları cmd/PowerShell'den çağrılınca çıktı görünsün (Windows GUI derlemesi).
+	// Tepsi/daemon modunda konsola bağlanılmaz: pencere açılmaz.
+	if arg != "" && arg != "--daemon" && arg != "--serve" {
+		attachConsole()
 	}
 	switch arg {
 	case "--version", "-v":

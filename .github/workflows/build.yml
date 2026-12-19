@@ -43,7 +43,7 @@ jobs:
           go-version: '1.26.11'
           cache: true
       - name: Derle (Windows)
-        run: go build -trimpath -ldflags="-s -w" -o dist/dnsguard-windows-amd64.exe .
+        run: go build -trimpath -ldflags="-s -w -H=windowsgui" -o dist/dnsguard-windows-amd64.exe .
       - uses: actions/upload-artifact@v4
         with:
           name: dnsguard-windows

@@ -124,8 +124,11 @@ sudo bash install-linux.sh                              # dnsguard
 ## Kurulum — Windows
 
 Windows 10/11 (64-bit) desteklenir; Linux'a özel nftables katmanı Windows'ta yoktur.
-Windows'ta dnsguard, etkin ilk ağ adaptörünün IPv4 DNS'ini `127.0.0.1` yapar ve
-kapatınca adaptör ayarını geri alır. Yönetici hakları gerekir.
+Windows'ta dnsguard, etkin ilk ağ adaptörünün IPv4 DNS'ini `127.0.0.1`, IPv6 DNS'ini `::1`
+yapar (router'ın IPv6 DNS sunucusu üzerinden filtresiz sorgu geçmesin diye proxy her iki
+loopback adresinde dinler) ve kapatınca adaptör ayarını geri alır. Yönetici hakları gerekir.
+Windows derlemesi GUI alt sistemlidir: tepsi modunda konsol penceresi açılmaz; `--status`,
+`--diag` gibi CLI komutları cmd/PowerShell'de çalışır.
 
 1. `dnsguard.exe` dosyasını Releases bölümünden indirin.
 2. Yönetici PowerShell'de:

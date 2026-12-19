@@ -121,3 +121,12 @@ func detach(cmd *exec.Cmd) {
 func command(name string, args ...string) *exec.Cmd {
 	return exec.Command(name, args...)
 }
+
+// ipv6LoopbackAddr: Linux'ta yönlendirme 127.0.0.1'e; ek dinleyici yok.
+func ipv6LoopbackAddr(string) string { return "" }
+
+// platformIcon: Linux tepsi (appindicator) PNG kabul eder.
+func platformIcon(png []byte) []byte { return png }
+
+// attachConsole: Linux'ta gerek yok, süreç terminale zaten bağlı.
+func attachConsole() {}

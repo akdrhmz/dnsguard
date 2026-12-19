@@ -32,6 +32,7 @@ type App struct {
 	doh     *dohClient
 	udp     *dns.Server
 	tcp     *dns.Server
+	extra   []*dns.Server
 	running bool
 	enabled bool
 	proxyOK bool
@@ -146,17 +147,22 @@ func (a *App) startServer() error {
 	}
 	a.udp = &dns.Server{Addr: a.cfg.Listen, Net: "udp", Handler: dns.HandlerFunc(a.handle)}
 	a.tcp = &dns.Server{Addr: a.cfg.Listen, Net: "tcp", Handler: dns.HandlerFunc(a.handle)}
-	udp, tcp := a.udp, a.tcp
-	go func() {
-		if err := udp.ListenAndServe(); err != nil {
-			a.setErr(fmt.Sprintf("udp: %v", err))
-		}
-	}()
-	go func() {
-		if err := tcp.ListenAndServe(); err != nil {
-			a.setErr(fmt.Sprintf("tcp: %v", err))
-		}
-	}()
+	servers := []*dns.Server{a.udp, a.tcp}
+	// Windows: adaptörün IPv6 DNS'i ::1'e bakabilir; 127.0.0.1 dinleyicisi ::1'e cevap vermez.
+	if alt := ipv6LoopbackAddr(a.cfg.Listen); alt != "" {
+		u := &dns.Server{Addr: alt, Net: "udp", Handler: dns.HandlerFunc(a.handle)}
+		t := &dns.Server{Addr: alt, Net: "tcp", Handler: dns.HandlerFunc(a.handle)}
+		a.extra = append(a.extra, u, t)
+		servers = append(servers, u, t)
+	}
+	for _, s := range servers {
+		s := s
+		go func() {
+			if err := s.ListenAndServe(); err != nil {
+				a.setErr(fmt.Sprintf("%s: %v", s.Net, err))
+			}
+		}()
+	}
 	time.Sleep(300 * time.Millisecond)
 	a.running = true
 	return nil
@@ -171,6 +177,10 @@ func (a *App) stopServer() {
 	if a.tcp != nil {
 		_ = a.tcp.Shutdown()
 	}
+	for _, s := range a.extra {
+		_ = s.Shutdown()
+	}
+	a.extra = nil
 	a.running = false
 }
 

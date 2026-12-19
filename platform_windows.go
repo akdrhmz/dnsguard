@@ -3,12 +3,38 @@
 package main
 
 import (
+	"encoding/binary"
 	"fmt"
+	"net"
 	"os"
 	"os/exec"
 	"strings"
 	"syscall"
 )
+
+// platformIcon: Windows tepsi simgesi LoadImage(IMAGE_ICON) ile okunur ve .ico
+// ister; PNG verisini tek girdili ICO kabına sar (Vista+ PNG'li ICO destekler).
+func platformIcon(pngData []byte) []byte {
+	w, h := 64, 64
+	if len(pngData) >= 24 && pngData[0] == 0x89 && pngData[1] == 'P' && pngData[2] == 'N' && pngData[3] == 'G' {
+		w = int(binary.BigEndian.Uint32(pngData[16:20]))
+		h = int(binary.BigEndian.Uint32(pngData[20:24]))
+	}
+	if w > 255 {
+		w = 255
+	}
+	if h > 255 {
+		h = 255
+	}
+	ico := make([]byte, 0, 22+len(pngData))
+	ico = append(ico, 0, 0, 1, 0, 1, 0) // ICONDIR: reserved 0, type 1 (icon), count 1
+	ico = append(ico, byte(w), byte(h), 0, 0)
+	ico = binary.LittleEndian.AppendUint16(ico, 1)  // planes
+	ico = binary.LittleEndian.AppendUint16(ico, 32) // bitCount
+	ico = binary.LittleEndian.AppendUint32(ico, uint32(len(pngData)))
+	ico = binary.LittleEndian.AppendUint32(ico, 22) // veri ofseti: ICONDIR(6) + ICONDIRENTRY(16)
+	return append(ico, pngData...)
+}
 
 const psSetDNS = `$ErrorActionPreference='SilentlyContinue'
 $a = Get-NetAdapter | Where-Object { $_.Status -eq 'Up' } | Sort-Object ifIndex | Select-Object -First 1
@@ -28,14 +54,31 @@ const psDnsState = `$ErrorActionPreference='SilentlyContinue'
 $a = Get-NetAdapter | Where-Object { $_.Status -eq 'Up' } | Sort-Object ifIndex | Select-Object -First 1
 if (-not $a) { 'False'; exit 0 }
 $s = (Get-DnsClientServerAddress -InterfaceIndex $a.ifIndex -AddressFamily IPv4).ServerAddresses
-if ($s -contains '127.0.0.1') { 'True' } else { 'False' }`
+$s6 = @((Get-DnsClientServerAddress -InterfaceIndex $a.ifIndex -AddressFamily IPv6).ServerAddresses)
+if ($s -contains '127.0.0.1' -and ($s6.Count -eq 0 -or $s6 -contains '::1')) { 'True' } else { 'False' }`
+
+// ipv6LoopbackAddr: Windows'ta adaptörün IPv6 DNS'i ::1'e bakar; aynı portu
+// IPv6 loopback'te de dinle (yalnız 127.0.0.1 için).
+func ipv6LoopbackAddr(listen string) string {
+	host, port, err := net.SplitHostPort(listen)
+	if err != nil || host != "127.0.0.1" || port == "" {
+		return ""
+	}
+	return net.JoinHostPort("::1", port)
+}
 
 func platformEnable(cfg Config) error {
 	ip := cfg.Listen
 	if i := strings.LastIndex(ip, ":"); i >= 0 {
 		ip = ip[:i]
 	}
-	script := fmt.Sprintf(psSetDNS, "'"+ip+"'")
+	list := "'" + ip + "'"
+	if ip == "127.0.0.1" {
+		// IPv6 DNS'i de loopback'e al; yoksa router'ın RDNSS sunucusu (fe80::…)
+		// üzerinden A/AAAA sorguları filtresiz geçer.
+		list += ",'::1'"
+	}
+	script := fmt.Sprintf(psSetDNS, list)
 	if out, err := exec.Command("powershell", "-NoProfile", "-Command", script).CombinedOutput(); err != nil {
 		return fmt.Errorf("DNS ayarlanamadı: %v %s", err, strings.TrimSpace(string(out)))
 	}
@@ -95,4 +138,25 @@ func detach(cmd *exec.Cmd) {
 
 func command(name string, args ...string) *exec.Cmd {
 	return exec.Command(name, args...)
+}
+
+// attachConsole: Windows GUI derlemesinde (-H=windowsgui) CLI çıktısını görmek
+// için çağıran cmd/PowerShell konsoluna bağlan ve stdout/stderr'i oraya yönlendir.
+// stdout zaten geçerliyse (dosya/boru yönlendirmesi) dokunma: çıktı oraya gitsin.
+func attachConsole() {
+	k32 := syscall.NewLazyDLL("kernel32.dll")
+	getStd := k32.NewProc("GetStdHandle")
+	const stdOutputHandle = ^uintptr(11) // -11
+	if h, _, _ := getStd.Call(stdOutputHandle); h != 0 && h != ^uintptr(0) {
+		return
+	}
+	attach := k32.NewProc("AttachConsole")
+	const attachParentProcess = ^uintptr(0) // (DWORD)-1
+	if r, _, _ := attach.Call(attachParentProcess); r == 0 {
+		return
+	}
+	if f, err := os.OpenFile("CONOUT$", os.O_WRONLY, 0); err == nil {
+		os.Stdout = f
+		os.Stderr = f
+	}
 }
