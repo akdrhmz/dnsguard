@@ -404,7 +404,7 @@ $('#swAuto').onclick = async () => {
   toast(!cur ? 'Açılışta açık olacak' : 'Açılışta kapalı olacak');
   refresh();
 };
-$('#btnPanel').onclick = () => { const v = $('#panel').value.trim(); if (v) window.open(v, '_blank'); };
+$('#btnPanel').onclick = () => { const v = $('#panel').value.trim(); if (v) window.open(v, '_blank'); else toast('Panel adresi boş — yukarıya AdGuard panel adresini yazıp Kaydet'); };
 document.querySelector('details.card').addEventListener('toggle', e => { if (e.target.open) loadDiag(); });
 
 refresh();
