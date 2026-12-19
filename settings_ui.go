@@ -327,6 +327,8 @@ func runSettingsWindow() {
 	t.Start(3000)
 
 	dlg.Show()
+	dlg.Raise()
+	dlg.ActivateWindow()
 	qt.QApplication_Exec()
 }
 

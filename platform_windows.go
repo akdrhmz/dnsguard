@@ -191,8 +191,11 @@ func openBrowser(url string) {
 }
 
 // detach: Windows'ta ayrı süreç zaten oturumdan bağımsız başlar.
+// HideWindow KULLANMA: true iken STARTUPINFO'da STARTF_USESHOWWINDOW+SW_HIDE
+// verilir; Windows ilk ShowWindow çağrısını yok sayıp pencereyi gizli bırakır
+// (GUI derlemede konsol zaten yok, --settings-ui penceresi de görünmez olur).
 func detach(cmd *exec.Cmd) {
-	cmd.SysProcAttr = &syscall.SysProcAttr{HideWindow: true, CreationFlags: 0x00000008}
+	cmd.SysProcAttr = &syscall.SysProcAttr{CreationFlags: 0x00000008} // DETACHED_PROCESS
 }
 
 func command(name string, args ...string) *exec.Cmd {

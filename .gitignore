@@ -7,6 +7,7 @@ dist/
 config.json
 .env
 .env.*
+.hermes/
 *.pem
 *.key
 *.p12
