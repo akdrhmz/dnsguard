@@ -14,7 +14,7 @@ import (
 
 // Version — uygulama sürümü (tepsi, panel ve --status çıktısında görünür).
 // const değil: derlemede `-X main.Version=...` ile test sürümü verilebilsin.
-var Version = "0.4.0"
+var Version = "0.4.1"
 
 type KV struct {
 	Name  string `json:"name"`
