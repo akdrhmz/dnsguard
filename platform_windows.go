@@ -67,6 +67,14 @@ func ipv6LoopbackAddr(listen string) string {
 	return net.JoinHostPort("::1", port)
 }
 
+// hiddenCmd: konsol penceresi açmadan çalıştır. GUI alt sistemli derlemede
+// hiddenCmd("powershell", ...) her çağrıldığında siyah pencere yanıp söner.
+func hiddenCmd(name string, args ...string) *exec.Cmd {
+	c := exec.Command(name, args...)
+	c.SysProcAttr = &syscall.SysProcAttr{HideWindow: true, CreationFlags: 0x08000000} // CREATE_NO_WINDOW
+	return c
+}
+
 func platformEnable(cfg Config) error {
 	ip := cfg.Listen
 	if i := strings.LastIndex(ip, ":"); i >= 0 {
@@ -79,14 +87,14 @@ func platformEnable(cfg Config) error {
 		list += ",'::1'"
 	}
 	script := fmt.Sprintf(psSetDNS, list)
-	if out, err := exec.Command("powershell", "-NoProfile", "-Command", script).CombinedOutput(); err != nil {
+	if out, err := hiddenCmd("powershell", "-NoProfile", "-Command", script).CombinedOutput(); err != nil {
 		return fmt.Errorf("DNS ayarlanamadı: %v %s", err, strings.TrimSpace(string(out)))
 	}
 	return nil
 }
 
 func platformDisable(cfg Config) error {
-	if out, err := exec.Command("powershell", "-NoProfile", "-Command", psResetDNS).CombinedOutput(); err != nil {
+	if out, err := hiddenCmd("powershell", "-NoProfile", "-Command", psResetDNS).CombinedOutput(); err != nil {
 		return fmt.Errorf("DNS geri alınamadı: %v %s", err, strings.TrimSpace(string(out)))
 	}
 	return nil
@@ -94,7 +102,7 @@ func platformDisable(cfg Config) error {
 
 // platformEnabled: adaptörün DNS'i 127.0.0.1'e bakıyor mu?
 func platformEnabled(cfg Config) (bool, error) {
-	out, err := exec.Command("powershell", "-NoProfile", "-Command", psDnsState).CombinedOutput()
+	out, err := hiddenCmd("powershell", "-NoProfile", "-Command", psDnsState).CombinedOutput()
 	if err != nil {
 		return false, nil
 	}
@@ -102,19 +110,19 @@ func platformEnabled(cfg Config) (bool, error) {
 }
 
 func platformAutostart() bool {
-	return exec.Command("schtasks", "/Query", "/TN", "dnsguard").Run() == nil
+	return hiddenCmd("schtasks", "/Query", "/TN", "dnsguard").Run() == nil
 }
 
 func platformSetAutostart(on bool) error {
 	if !on {
-		_ = exec.Command("schtasks", "/Delete", "/TN", "dnsguard", "/F").Run()
+		_ = hiddenCmd("schtasks", "/Delete", "/TN", "dnsguard", "/F").Run()
 		return nil
 	}
 	exe, err := os.Executable()
 	if err != nil {
 		exe = "dnsguard.exe"
 	}
-	if out, err := exec.Command("schtasks", "/Create", "/TN", "dnsguard", "/TR", exe, "/SC", "ONLOGON", "/RL", "HIGHEST", "/F").CombinedOutput(); err != nil {
+	if out, err := hiddenCmd("schtasks", "/Create", "/TN", "dnsguard", "/TR", exe, "/SC", "ONLOGON", "/RL", "HIGHEST", "/F").CombinedOutput(); err != nil {
 		return fmt.Errorf("schtasks: %v %s", err, strings.TrimSpace(string(out)))
 	}
 	return nil
@@ -124,7 +132,7 @@ func notify(title, msg string) {
 	script := fmt.Sprintf(`[reflection.assembly]::LoadWithPartialName('System.Windows.Forms') | Out-Null; `+
 		`$n=New-Object System.Windows.Forms.NotifyIcon; $n.Icon=[System.Drawing.SystemIcons]::Information; `+
 		`$n.Visible=$true; $n.ShowBalloonTip(4000,'%s','%s',0)`, title, msg)
-	_ = exec.Command("powershell", "-NoProfile", "-Command", script).Run()
+	_ = hiddenCmd("powershell", "-NoProfile", "-Command", script).Run()
 }
 
 func openBrowser(url string) {
