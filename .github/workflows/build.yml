@@ -44,7 +44,11 @@ jobs:
           mkdir -p dist
           docker run --rm -v "$PWD":/src -w /src dnsguard-win bash -c '
             set -euo pipefail
+            if command -v x86_64-w64-mingw32-windres >/dev/null && [ -f assets/dnsguard.rc ]; then
+              x86_64-w64-mingw32-windres -I assets -i assets/dnsguard.rc -O coff -o rsrc_windows_amd64.syso
+            fi
             go build -trimpath -ldflags="-s -w -H=windowsgui" -o dist/dnsguard.exe .
+            rm -f rsrc_windows_amd64.syso
             chmod +x docker/pack-windows.sh
             bash docker/pack-windows.sh dist
           '

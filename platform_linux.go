@@ -3,6 +3,7 @@
 package main
 
 import (
+	"bytes"
 	"fmt"
 	"net"
 	"os"
@@ -95,15 +96,72 @@ Type=Application
 Name=dnsguard
 Comment=DNS reklam engelleme
 Exec=` + exe + `
+Icon=dnsguard
 Terminal=false
 X-GNOME-Autostart-enabled=true
 `
 	return os.WriteFile(p, []byte(body), 0o644)
 }
 
+// platformEnsureDesktopIcon: Linux/Wayland masaüstlerinde (KDE Plasma, GNOME)
+// pencere başlığı ve görev çubuğunda varsayılan Wayland "W" simgesi yerine
+// dnsguard simgesinin görünmesi için kullanıcı simge + .desktop kaydını oluşturur.
+func platformEnsureDesktopIcon() {
+	home, err := os.UserHomeDir()
+	if err != nil || home == "" {
+		return
+	}
+	iconDir := filepath.Join(home, ".local", "share", "icons", "hicolor", "256x256", "apps")
+	iconPath := filepath.Join(iconDir, "dnsguard.png")
+	pngBytes := iconPNG(colGreen, 256)
+	updated := false
+	if cur, err := os.ReadFile(iconPath); err != nil || !bytes.Equal(cur, pngBytes) {
+		if os.MkdirAll(iconDir, 0o755) == nil && os.WriteFile(iconPath, pngBytes, 0o644) == nil {
+			updated = true
+		}
+	}
+
+	exe, err := os.Executable()
+	if err != nil || exe == "" || strings.HasPrefix(exe, "/tmp/") {
+		exe = "/usr/local/bin/dnsguard"
+	}
+	appDir := filepath.Join(home, ".local", "share", "applications")
+	desktopPath := filepath.Join(appDir, "dnsguard.desktop")
+	desktopBody := fmt.Sprintf(`[Desktop Entry]
+Type=Application
+Name=dnsguard
+GenericName=DNS Reklam Engelleme
+Comment=Yerel DoH DNS ve reklam engelleme
+Exec=%s --settings
+Icon=%s
+Terminal=false
+Categories=Network;System;Security;
+StartupWMClass=dnsguard
+`, exe, iconPath)
+	if cur, err := os.ReadFile(desktopPath); err != nil || string(cur) != desktopBody {
+		if os.MkdirAll(appDir, 0o755) == nil && os.WriteFile(desktopPath, []byte(desktopBody), 0o644) == nil {
+			updated = true
+		}
+	}
+
+	if updated {
+		// KDE / GNOME uygulama ve simge önbelleğini arka planda yenile (hata yoksayılır)
+		go func() {
+			if p, err := exec.LookPath("update-desktop-database"); err == nil {
+				_ = exec.Command(p, appDir).Run()
+			}
+			if p, err := exec.LookPath("kbuildsycoca6"); err == nil {
+				_ = exec.Command(p).Run()
+			} else if p, err := exec.LookPath("kbuildsycoca5"); err == nil {
+				_ = exec.Command(p).Run()
+			}
+		}()
+	}
+}
+
 func notify(title, msg string) {
 	if p, err := exec.LookPath("notify-send"); err == nil {
-		if exec.Command(p, "-a", "dnsguard", "-t", "6000", title, msg).Run() == nil {
+		if exec.Command(p, "-a", "dnsguard", "-i", "dnsguard", "-t", "6000", title, msg).Run() == nil {
 			return
 		}
 	}

@@ -35,6 +35,7 @@ Type=Application
 Name=dnsguard
 Comment=DNS reklam engelleme
 Exec=/usr/local/bin/dnsguard
+Icon=dnsguard
 Terminal=false
 X-GNOME-Autostart-enabled=true
 EOF

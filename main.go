@@ -2,10 +2,12 @@ package main
 
 import (
 	"bytes"
+	"encoding/binary"
 	"fmt"
 	"image"
 	"image/color"
 	"image/png"
+	"math"
 	"net/url"
 	"os"
 	"os/exec"
@@ -29,40 +31,113 @@ var (
 	colGrey  = color.RGBA{150, 150, 150, 255}
 )
 
-// iconBytes: Python sürümündeki simge — renkli daire içinde beyaz kalkan.
-func iconBytes(c color.RGBA) []byte {
-	const s = 64
-	img := image.NewRGBA(image.Rect(0, 0, s, s))
-	// daire
-	cx, cy, r := 32.0, 32.0, 28.0
-	for y := 0; y < s; y++ {
-		for x := 0; x < s; x++ {
-			dx, dy := float64(x)-cx, float64(y)-cy
-			if dx*dx+dy*dy <= r*r {
-				img.Set(x, y, c)
+// inShield: [-1, 1] normalize koordinatlarda kalkan silüeti.
+func inShield(nx, ny float64) bool {
+	ax := math.Abs(nx)
+	if ax > 0.42 || ny > 0.50 {
+		return false
+	}
+	// Üstte hafif kavisli kalkan tacı
+	topY := -0.42 - 0.07*(1-(ax/0.42)*(ax/0.42))
+	if ny < topY {
+		return false
+	}
+	if ny <= 0.02 {
+		halfW := 0.42 - 0.04*(ny+0.49)/0.51
+		return ax <= halfW
+	}
+	// Alt yarıda sivrilen kalkan eğrisi
+	t := (ny - 0.02) / 0.48
+	halfW := 0.38 * (1 - t*t)
+	return ax <= halfW
+}
+
+// iconPNG: 4x4 süper-örnekleme ile keskin kenarlı renkli daire + beyaz kalkan PNG'si üretir.
+func iconPNG(c color.RGBA, size int) []byte {
+	if size < 16 {
+		size = 64
+	}
+	img := image.NewRGBA(image.Rect(0, 0, size, size))
+	// Kenar kontrastı için hafif koyu çerçeve tonu
+	ring := color.RGBA{
+		R: uint8(float64(c.R) * 0.80),
+		G: uint8(float64(c.G) * 0.80),
+		B: uint8(float64(c.B) * 0.80),
+		A: 255,
+	}
+	const samples = 4
+	const invSamples = 1.0 / float64(samples)
+	const total = float64(samples * samples)
+	half := float64(size) / 2.0
+	for y := 0; y < size; y++ {
+		for x := 0; x < size; x++ {
+			var sr, sg, sb, sa float64
+			for sy := 0; sy < samples; sy++ {
+				ny := ((float64(y) + (float64(sy)+0.5)*invSamples) - half) / half
+				for sx := 0; sx < samples; sx++ {
+					nx := ((float64(x) + (float64(sx)+0.5)*invSamples) - half) / half
+					r2 := nx*nx + ny*ny
+					if r2 > 0.90*0.90 {
+						continue
+					}
+					var col color.RGBA
+					switch {
+					case inShield(nx, ny):
+						col = color.RGBA{255, 255, 255, 255}
+					case r2 > 0.83*0.83:
+						col = ring
+					default:
+						col = c
+					}
+					sr += float64(col.R)
+					sg += float64(col.G)
+					sb += float64(col.B)
+					sa += float64(col.A)
+				}
 			}
-		}
-	}
-	white := color.RGBA{255, 255, 255, 255}
-	// kalkan gövdesi (27,26)-(37,44)
-	for y := 26; y <= 44; y++ {
-		for x := 27; x <= 37; x++ {
-			img.Set(x, y, white)
-		}
-	}
-	// kalkan başı (24,18)-(40,34) dairesi
-	hx, hy, hr := 32.0, 26.0, 8.0
-	for y := 18; y <= 34; y++ {
-		for x := 24; x <= 40; x++ {
-			dx, dy := float64(x)-hx, float64(y)-hy
-			if dx*dx+dy*dy <= hr*hr {
-				img.Set(x, y, white)
+			if sa > 0 {
+				img.SetRGBA(x, y, color.RGBA{
+					R: uint8(math.Round(sr / (sa / 255.0))),
+					G: uint8(math.Round(sg / (sa / 255.0))),
+					B: uint8(math.Round(sb / (sa / 255.0))),
+					A: uint8(math.Round(sa / total)),
+				})
 			}
 		}
 	}
 	var buf bytes.Buffer
 	_ = png.Encode(&buf, img)
-	return platformIcon(buf.Bytes())
+	return buf.Bytes()
+}
+
+// wrapPNGAsICO: PNG verisini tek girdili ICO kabına sarar (Windows Vista+ destekler).
+func wrapPNGAsICO(pngData []byte) []byte {
+	w, h := 64, 64
+	if len(pngData) >= 24 && pngData[0] == 0x89 && pngData[1] == 'P' && pngData[2] == 'N' && pngData[3] == 'G' {
+		w = int(binary.BigEndian.Uint32(pngData[16:20]))
+		h = int(binary.BigEndian.Uint32(pngData[20:24]))
+	}
+	// ICO standardında 256 px için 0 yazılır.
+	bw, bh := byte(w), byte(h)
+	if w >= 256 {
+		bw = 0
+	}
+	if h >= 256 {
+		bh = 0
+	}
+	ico := make([]byte, 0, 22+len(pngData))
+	ico = append(ico, 0, 0, 1, 0, 1, 0) // ICONDIR: reserved 0, type 1 (icon), count 1
+	ico = append(ico, bw, bh, 0, 0)
+	ico = binary.LittleEndian.AppendUint16(ico, 1)  // planes
+	ico = binary.LittleEndian.AppendUint16(ico, 32) // bitCount
+	ico = binary.LittleEndian.AppendUint32(ico, uint32(len(pngData)))
+	ico = binary.LittleEndian.AppendUint32(ico, 22) // veri ofseti: ICONDIR(6) + ICONDIRENTRY(16)
+	return append(ico, pngData...)
+}
+
+// iconBytes: sistem tepsisi simgesi (Linux PNG, Windows ICO).
+func iconBytes(c color.RGBA) []byte {
+	return platformIcon(iconPNG(c, 64))
 }
 
 func main() {
@@ -363,6 +438,7 @@ func refreshTray(app *App) {
 }
 
 func runTray() {
+	platformEnsureDesktopIcon()
 	systray.Run(func() {
 		app := NewApp()
 		curApp = app

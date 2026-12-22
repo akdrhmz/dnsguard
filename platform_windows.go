@@ -3,7 +3,6 @@
 package main
 
 import (
-	"encoding/binary"
 	"fmt"
 	"net"
 	"os"
@@ -15,26 +14,11 @@ import (
 // platformIcon: Windows tepsi simgesi LoadImage(IMAGE_ICON) ile okunur ve .ico
 // ister; PNG verisini tek girdili ICO kabına sar (Vista+ PNG'li ICO destekler).
 func platformIcon(pngData []byte) []byte {
-	w, h := 64, 64
-	if len(pngData) >= 24 && pngData[0] == 0x89 && pngData[1] == 'P' && pngData[2] == 'N' && pngData[3] == 'G' {
-		w = int(binary.BigEndian.Uint32(pngData[16:20]))
-		h = int(binary.BigEndian.Uint32(pngData[20:24]))
-	}
-	if w > 255 {
-		w = 255
-	}
-	if h > 255 {
-		h = 255
-	}
-	ico := make([]byte, 0, 22+len(pngData))
-	ico = append(ico, 0, 0, 1, 0, 1, 0) // ICONDIR: reserved 0, type 1 (icon), count 1
-	ico = append(ico, byte(w), byte(h), 0, 0)
-	ico = binary.LittleEndian.AppendUint16(ico, 1)  // planes
-	ico = binary.LittleEndian.AppendUint16(ico, 32) // bitCount
-	ico = binary.LittleEndian.AppendUint32(ico, uint32(len(pngData)))
-	ico = binary.LittleEndian.AppendUint32(ico, 22) // veri ofseti: ICONDIR(6) + ICONDIRENTRY(16)
-	return append(ico, pngData...)
+	return wrapPNGAsICO(pngData)
 }
+
+// platformEnsureDesktopIcon: Windows pencere simgesi doğrudan Qt QIcon ve .exe kaynağından alınır.
+func platformEnsureDesktopIcon() {}
 
 const psSelAdapter = `$a = $null
 if ($env:DNSGUARD_ADAPTER) { $a = Get-NetAdapter -Name $env:DNSGUARD_ADAPTER -ErrorAction SilentlyContinue }

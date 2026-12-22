@@ -121,13 +121,27 @@ func runSettingsWindow() {
 		os.Exit(2)
 	}
 
+	platformEnsureDesktopIcon()
+
 	qt.NewQApplication(os.Args)
 	qt.QCoreApplication_SetApplicationName("dnsguard")
-	qt.QGuiApplication_SetApplicationDisplayName("dnsguard — Reklam Engelleme")
+	qt.QGuiApplication_SetApplicationDisplayName("dnsguard")
+	qt.QGuiApplication_SetDesktopFileName("dnsguard")
 	qt.QApplication_SetStyleWithStyle("Fusion")
 
+	appPix := qt.NewQPixmap()
+	hasAppPix := appPix.LoadFromDataWithData(iconPNG(colGreen, 128))
+	var appIcon *qt.QIcon
+	if hasAppPix {
+		appIcon = qt.NewQIcon2(appPix)
+		qt.QGuiApplication_SetWindowIcon(appIcon)
+	}
+
 	dlg := qt.NewQDialog(nil)
-	dlg.SetWindowTitle("dnsguard — DNS Reklam Engelleme")
+	dlg.SetWindowTitle("DNS Reklam Engelleme")
+	if appIcon != nil {
+		dlg.SetWindowIcon(appIcon)
+	}
 	dlg.Resize(940, 660)
 
 	dark := qt.QGuiApplication_Palette().Window().Color().Lightness() < 128
@@ -167,6 +181,13 @@ func runSettingsWindow() {
 	hdrLay := qt.NewQHBoxLayout(hdrFrame.QWidget)
 	hdrLay.SetContentsMargins(16, 12, 16, 12)
 	hdrLay.SetSpacing(12)
+
+	if hasAppPix {
+		lblLogo := qt.NewQLabel2()
+		lblLogo.SetPixmap(appPix.Scaled3(38, 38, qt.KeepAspectRatio, qt.SmoothTransformation))
+		lblLogo.SetStyleSheet("border: none; background: transparent;")
+		hdrLay.AddWidget(lblLogo.QWidget)
+	}
 
 	titleCol := qt.NewQVBoxLayout2()
 	titleCol.SetSpacing(2)
@@ -491,7 +512,7 @@ func runSettingsWindow() {
 	rowDiag.AddWidget(bCopyDiag.QWidget)
 	rowDiag.AddWidget(bDiag.QWidget)
 	ld.AddLayout(rowDiag.QLayout)
-	tabs.AddTab(wDiag, "Tanı & Test")
+	tabs.AddTab(wDiag, "Tanı && Test")
 
 	// ---------- Alt Çubuk ----------
 	bbar := qt.NewQHBoxLayout2()

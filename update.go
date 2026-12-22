@@ -12,6 +12,7 @@ import (
 	"os"
 	"path/filepath"
 	"runtime"
+	"strconv"
 	"strings"
 	"time"
 
@@ -103,14 +104,66 @@ func fetchRelease() (*release, string, error) {
 	return &rel, tok, nil
 }
 
-// checkUpdate: en son sürüm etiketi ve bizimki.
+// parseSemver: "v0.5.1" veya "0.5.1-rc1+meta" biçimindeki sürümü ayrıştırır.
+func parseSemver(v string) (nums [3]int, pre string, ok bool) {
+	s := strings.TrimSpace(v)
+	s = strings.TrimPrefix(s, "v")
+	s = strings.TrimPrefix(s, "V")
+	if s == "" {
+		return nums, "", false
+	}
+	if i := strings.IndexByte(s, '+'); i >= 0 {
+		s = s[:i]
+	}
+	if i := strings.IndexByte(s, '-'); i >= 0 {
+		pre = s[i+1:]
+		s = s[:i]
+	}
+	parts := strings.Split(s, ".")
+	if len(parts) == 0 || len(parts) > 3 {
+		return nums, "", false
+	}
+	for idx, p := range parts {
+		n, err := strconv.Atoi(p)
+		if err != nil || n < 0 {
+			return nums, "", false
+		}
+		nums[idx] = n
+	}
+	return nums, pre, true
+}
+
+// isNewerVersion: candidate sürümü current sürümünden gerçekten daha büyükse true döner.
+// Eski yayınlar (ör. kurulu 0.5.0 iken GitHub'da v0.4.1) hiçbir zaman güncelleme sayılmaz.
+func isNewerVersion(candidate, current string) bool {
+	cNums, cPre, cOK := parseSemver(candidate)
+	curNums, curPre, curOK := parseSemver(current)
+	if !cOK || !curOK {
+		return false
+	}
+	for i := 0; i < 3; i++ {
+		if cNums[i] != curNums[i] {
+			return cNums[i] > curNums[i]
+		}
+	}
+	// Aynı major.minor.patch: kararlı sürüm (pre == "") ön-sürümden büyüktür.
+	if cPre == "" && curPre != "" {
+		return true
+	}
+	if cPre != "" && curPre == "" {
+		return false
+	}
+	return cPre > curPre
+}
+
+// checkUpdate: en son sürüm etiketi ve gerçekten kurulu sürümden yeni mi.
 func checkUpdate() (latest string, newer bool, err error) {
 	rel, _, err := fetchRelease()
 	if err != nil {
 		return "", false, err
 	}
 	latest = rel.Tag
-	newer = strings.TrimPrefix(rel.Tag, "v") != Version
+	newer = isNewerVersion(rel.Tag, Version)
 	return latest, newer, nil
 }
 
@@ -120,8 +173,8 @@ func selfUpdate() (string, error) {
 	if err != nil {
 		return "", err
 	}
-	if strings.TrimPrefix(rel.Tag, "v") == Version {
-		return "zaten güncel: v" + Version, nil
+	if !isNewerVersion(rel.Tag, Version) {
+		return fmt.Sprintf("zaten güncel: v%s (en son yayın: %s)", Version, rel.Tag), nil
 	}
 	want := assetName()
 	var url string
