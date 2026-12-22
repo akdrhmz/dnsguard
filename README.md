@@ -7,7 +7,7 @@ Linux'ta **nftables yönlendirmesi** kullanır: kullanıcı süreçlerinin 53/ud
 yerel DoH proxy'ye çevrilir, internet ayarlarına dokunulmaz. Windows'ta adaptör DNS'i
 127.0.0.1 (ve IPv6 için ::1) yapılır.
 
-Sürüm: **0.5.3**
+Sürüm: **0.6.0**
 
 ## Hakkında
 
@@ -19,6 +19,16 @@ ayarlarını elle değiştirmeden, cihazdaki tüm uygulamaların DNS sorguların
   proxy'sine (`127.0.0.1:5399` ve `[::1]:5399`) yönlendirir; uygulamanın kendi bootstrap
   ve split-DNS sorguları **DSCP CS1** ile işaretlenerek muaf tutulur (sıfır döngü,
   sistem çözümleyicisine dokunulmaz).
+- **DoH ve DoT desteği + hazır sağlayıcı profilleri:** RFC 8484 (`https://...`) yanında
+  RFC 7858 DNS-over-TLS (`tls://host[:853]`) desteği; Ayarlar sekmesinde AdGuard DNS,
+  NextDNS, Mullvad, Cloudflare Güvenlik ve Quad9 için tek tıkla hazır profiller.
+- **Geçici duraklatma zamanlayıcısı:** Tepsi menüsü, Ayarlar penceresi veya CLI
+  (`dnsguard --pause 5|15|60`, `--resume`) üzerinden 5 dk / 15 dk / 1 saat duraklatma;
+  süre dolunca koruma otomatik geri açılır (Split-DNS çalışmaya devam eder).
+- **Saatlik ve günlük istatistikler:** Genel Bakış kartlarında ve tepsi ipucunda son 1 saat
+  ile son 24 saatlik sorgu/engel oranı + en çok engellenen alan adları.
+- **Otomatik Split-DNS yenileme:** Ağ, Wi-Fi, VPN veya Tailscale değişimi algılandığında
+  DNS önbelleği ve upstream IP önbelleği otomatik tazelenir.
 - **Split-DNS (Tailscale + Yerel Ağ):** `*.ts.net` (Tailscale MagicDNS) sorguları
   `100.100.100.100`'e, yerel/kurumsal iç alan adları (`*.local`, `*.lan`, `*.dc`,
   `*.home.arpa`, tek etiketli adlar ve `local_domains`) doğrudan yerel bootstrap DNS'e
@@ -69,8 +79,9 @@ sayaçları ve son sorgular yalnız yerel süreçte tutulur.
 3. Windows: `dnsguard.exe` dosyasını çalıştırın, aynı alanları Ayarlar'dan girin.
 4. Doğrulama: `dnsguard --diag` — proxy yanıtı, filtre ve yönlendirme satırları görünür.
 
-Upstream yalnız `https://` DoH adresi kabul eder. AdGuard Home yoksa herhangi bir
-RFC 8484 uyumlu DoH sunucusu (örn. `https://dns.example.com/dns-query`) kullanılabilir.
+Upstream `https://` (DoH) veya `tls://` (DoT) adresi kabul eder. AdGuard Home yoksa
+herhangi bir RFC 8484 DoH ya da RFC 7858 DoT sunucusu (veya Ayarlar'daki hazır
+AdGuard/NextDNS/Mullvad/Cloudflare/Quad9 profilleri) kullanılabilir.
 Kendi çatalınızı (fork) kullanacaksanız `update.go` içindeki `relAPI` adresini kendi
 deponuza çevirin; güncelleme denetimi bu deponun sürümlerine bakar.
 
@@ -98,6 +109,8 @@ dnsguard --diag          # tanı: proxy cevabı, filtre, yönlendirme, sayaçlar
 dnsguard --on            # aç (tepsi yoksa arka plan sürecini kendisi başlatır)
 dnsguard --off           # kapat
 dnsguard --toggle
+dnsguard --pause [dk]    # korumayı geçici duraklat (varsayılan 5 dk)
+dnsguard --resume        # geçici duraklatmayı hemen bitir
 dnsguard --settings      # ayar penceresini aç (Qt6)
 dnsguard --query <ad> [A|AAAA|TXT]   # tek sorgu tanısı: kural mı, upstream ne döndü, kaç ms
 dnsguard --daemon        # tepsi olmadan arka planda çalış (pencere API'si + proxy)

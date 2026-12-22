@@ -11,6 +11,7 @@ import (
 	"net/url"
 	"os"
 	"os/exec"
+	"strconv"
 	"strings"
 	"time"
 
@@ -18,9 +19,11 @@ import (
 )
 
 var (
-	curApp *App
-	miSt   *systray.MenuItem
-	miTog  *systray.MenuItem
+	curApp   *App
+	miSt     *systray.MenuItem
+	miTog    *systray.MenuItem
+	miPause  *systray.MenuItem
+	miResume *systray.MenuItem
 	// trayNote: son test/tanı sonucu — menü başlığı ve ipucunda görünür
 	trayNote string
 )
@@ -170,6 +173,10 @@ func main() {
 		runOff()
 	case "--toggle":
 		runToggle()
+	case "--pause":
+		runPause(os.Args[2:])
+	case "--resume":
+		runResume()
 	case "--settings", "--panel":
 		runSettings()
 	case "--settings-ui":
@@ -284,6 +291,42 @@ func runToggle() {
 	}
 }
 
+func runPause(args []string) {
+	mins := 5
+	if len(args) > 0 {
+		if n, err := strconv.Atoi(strings.TrimSpace(args[0])); err == nil && n > 0 {
+			mins = n
+		}
+	}
+	if !apiAlive() {
+		fmt.Println("dnsguard çalışmıyor")
+		return
+	}
+	st, err := apiPost("/api/pause", map[string]any{"minutes": mins})
+	if err != nil {
+		fmt.Println("duraklatılamadı:", err)
+		return
+	}
+	if e := mapStr(st, "error"); e != "" {
+		fmt.Println("duraklatılamadı:", e)
+		return
+	}
+	fmt.Printf("duraklatıldı (%d dk) — %s\n", mins, mapStr(st, "status"))
+}
+
+func runResume() {
+	if !apiAlive() {
+		fmt.Println("dnsguard çalışmıyor")
+		return
+	}
+	st, err := apiPost("/api/resume", nil)
+	if err != nil {
+		fmt.Println("devam edilemedi:", err)
+		return
+	}
+	fmt.Println("devam ediyor —", mapStr(st, "status"))
+}
+
 func runSettings() {
 	if !apiAlive() {
 		_ = startDaemon()
@@ -353,7 +396,7 @@ func printQueryResult(r ExplainQueryResult) {
 		fmt.Println("kaynak: yerel kara liste (kural.txt) → ENGELLİ")
 	default:
 		fmt.Printf("kaynak: %s", r.Source)
-		if r.Source == "doh" {
+		if r.Source == "doh" || r.Source == "dot" {
 			fmt.Printf(" (%d ms)", r.Ms)
 		}
 		fmt.Println()
@@ -401,6 +444,7 @@ func runDaemon() {
 	}
 	startSettingsServer(app)
 	go app.watchdog()
+	go app.networkWatcher()
 	if app.Config().AutoOn && !app.IsOn() {
 		go app.AutoEnable()
 	}
@@ -411,8 +455,11 @@ func runDaemon() {
 
 func refreshTray(app *App) {
 	st := app.refresh()
+	paused := app.IsPaused()
 	c := colGrey
 	switch {
+	case paused:
+		c = colAmber
 	case st == "AÇIK":
 		c = colGreen
 	case strings.Contains(st, "sorunlu"):
@@ -428,9 +475,32 @@ func refreshTray(app *App) {
 			miTog.SetTitle("Aç")
 		}
 	}
+	if miPause != nil {
+		if app.IsOn() {
+			miPause.Enable()
+		} else {
+			miPause.Disable()
+		}
+	}
+	if miResume != nil {
+		if paused {
+			miResume.SetTitle("Duraklatmayı bitir (" + formatCountdown(app.PauseRemaining()) + ")")
+			miResume.Show()
+		} else {
+			miResume.Hide()
+		}
+	}
 	systray.SetIcon(iconBytes(c))
 	s := app.GetStats()
 	tip := fmt.Sprintf("Reklam engelleme: %s · %d sorgu / %d engel", st, s.Queries, s.Blocked)
+	if s.HourQueries > 0 {
+		hPct := float64(s.HourBlocked) * 100 / float64(s.HourQueries)
+		dPct := 0.0
+		if s.DayQueries > 0 {
+			dPct = float64(s.DayBlocked) * 100 / float64(s.DayQueries)
+		}
+		tip += fmt.Sprintf("\nSon 1sa: %%%.1f (%d/%d) · 24sa: %%%.1f", hPct, s.HourBlocked, s.HourQueries, dPct)
+	}
 	if trayNote != "" {
 		tip += "\n" + trayNote
 	}
@@ -453,8 +523,15 @@ func runTray() {
 		miSt = systray.AddMenuItem("Durum: …", "Güncel durum")
 		miSt.Disable()
 		miTog = systray.AddMenuItem("Aç", "Engellemeyi aç/kapat")
+		miResume = systray.AddMenuItem("Duraklatmayı bitir", "Korumaya hemen dön")
+		miResume.Hide()
+		miPause = systray.AddMenuItem("Geçici duraklat", "Korumayı belirli süre duraklat")
+		miPause5 := miPause.AddSubMenuItem("5 dakika duraklat", "5 dk sonra otomatik devam et")
+		miPause15 := miPause.AddSubMenuItem("15 dakika duraklat", "15 dk sonra otomatik devam et")
+		miPause60 := miPause.AddSubMenuItem("1 saat duraklat", "1 saat sonra otomatik devam et")
 		miTest := systray.AddMenuItem("Test et", "Proxy ve filtre çalışıyor mu")
 		miClearCache := systray.AddMenuItem("Önbelleği temizle", "Yerel DNS önbelleğini boşalt")
+		miRefreshSplit := systray.AddMenuItem("Split-DNS / ağı yenile", "VPN ve Tailscale geçişi sonrası önbelleği tazele")
 		miRestart := systray.AddMenuItem("Yeniden başlat", "Proxy'i ve yönlendirmeyi tazele")
 		systray.AddSeparator()
 		miPanel := systray.AddMenuItem("AdGuard paneli", "AdGuard panelini aç")
@@ -467,6 +544,7 @@ func runTray() {
 		miQuit := systray.AddMenuItem("Çıkış (korumayı kapatıp çık)", "DNS yönlendirmesini kapatıp uygulamadan çık")
 
 		go app.watchdog()
+		go app.networkWatcher()
 
 		// Otomatik güncelleme: açılıştan 90 sn sonra, sonra günde bir kez kontrol.
 		// Yeni sürüm varsa sessizce indirilir, kurulur ve uygulama kendini yeniler.
@@ -520,6 +598,42 @@ func runTray() {
 					_ = app.Enable()
 				}
 				refreshTray(app)
+			case <-miPause5.ClickedCh:
+				if err := app.Pause(5 * time.Minute); err != nil {
+					notify("dnsguard", err.Error())
+				} else {
+					trayNote = "5 dk duraklatıldı"
+					notify("dnsguard", "Koruma 5 dakika duraklatıldı")
+				}
+				refreshTray(app)
+			case <-miPause15.ClickedCh:
+				if err := app.Pause(15 * time.Minute); err != nil {
+					notify("dnsguard", err.Error())
+				} else {
+					trayNote = "15 dk duraklatıldı"
+					notify("dnsguard", "Koruma 15 dakika duraklatıldı")
+				}
+				refreshTray(app)
+			case <-miPause60.ClickedCh:
+				if err := app.Pause(time.Hour); err != nil {
+					notify("dnsguard", err.Error())
+				} else {
+					trayNote = "1 saat duraklatıldı"
+					notify("dnsguard", "Koruma 1 saat duraklatıldı")
+				}
+				refreshTray(app)
+			case <-miResume.ClickedCh:
+				app.Resume()
+				trayNote = "Koruma yeniden etkin"
+				notify("dnsguard", "Duraklatma bitti — koruma yeniden etkin")
+				refreshTray(app)
+			case <-miRefreshSplit.ClickedCh:
+				go func() {
+					app.RefreshSplitDNS("tepsi menüsü")
+					trayNote = "Split-DNS ve önbellek yenilendi"
+					notify("dnsguard", "Split-DNS ve upstream IP önbelleği yenilendi")
+					refreshTray(app)
+				}()
 			case <-miTest.ClickedCh:
 				go func() {
 					miSt.SetTitle("Durum: test ediliyor…")

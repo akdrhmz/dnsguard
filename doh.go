@@ -30,7 +30,7 @@ type cachedHost struct {
 	at  time.Time
 }
 
-// dohClient, DoH (RFC 8484) üzerinden sorgu atar.
+// dohClient, DoH (RFC 8484, https://...) veya DoT (RFC 7858, tls://...) üzerinden sorgu atar.
 // Bootstrap çözümlemesi:
 //  1. Bellek içi IP önbelleği (TTL 5 dk, kesintide 24 saate kadar yedek)
 //  2. /etc/hosts (veya Windows hosts) kaydı
@@ -41,9 +41,60 @@ type dohClient struct {
 	upstream   string
 	bootstraps []string
 	http       *http.Client
+	tlsConfig  *tls.Config // testler için isteğe bağlı TLS yapılandırması
 
 	mu    sync.Mutex
 	hosts map[string]cachedHost
+}
+
+// upstreamProto: upstream adresinin protokolünü ("dot" veya "doh") döndürür.
+func upstreamProto(raw string) string {
+	if strings.HasPrefix(strings.ToLower(strings.TrimSpace(raw)), "tls://") {
+		return "dot"
+	}
+	return "doh"
+}
+
+// parseDoTAddr: "tls://dns.adguard-dns.com[:853]" adresinden sunucu adı ve portu çıkarır.
+func parseDoTAddr(raw string) (host, port string, ok bool) {
+	s := strings.TrimSpace(raw)
+	if len(s) < 6 || !strings.EqualFold(s[:6], "tls://") {
+		return "", "", false
+	}
+	rest := s[6:]
+	if i := strings.IndexByte(rest, '/'); i >= 0 {
+		rest = rest[:i]
+	}
+	rest = strings.TrimSpace(rest)
+	if rest == "" {
+		return "", "", false
+	}
+	if h, p, err := net.SplitHostPort(rest); err == nil {
+		if h == "" {
+			return "", "", false
+		}
+		if p == "" {
+			p = "853"
+		}
+		return h, p, true
+	}
+	// Köşeli parantezli yalın IPv6: tls://[2606:4700:4700::1111]
+	rest = strings.TrimPrefix(strings.TrimSuffix(rest, "]"), "[")
+	return rest, "853", true
+}
+
+func (c *dohClient) proto() string {
+	return upstreamProto(c.upstream)
+}
+
+// resetHosts: ağ/VPN/Tailscale geçişlerinde eski IP önbelleğini temizler.
+func (c *dohClient) resetHosts() {
+	if c == nil {
+		return
+	}
+	c.mu.Lock()
+	c.hosts = make(map[string]cachedHost)
+	c.mu.Unlock()
 }
 
 func parseBootstrapList(raw string) []string {
@@ -109,8 +160,14 @@ func newDoHClient(upstream, bootstrap string) *dohClient {
 	return c
 }
 
-// prime: yönlendirme açılmadan önce DoH sunucu IP'sini önbelleğe alır.
+// prime: yönlendirme açılmadan önce DoH/DoT sunucu IP'sini önbelleğe alır.
 func (c *dohClient) prime(ctx context.Context) {
+	if host, _, ok := parseDoTAddr(c.upstream); ok {
+		if host != "" && net.ParseIP(host) == nil {
+			_, _ = c.resolveHost(ctx, host)
+		}
+		return
+	}
 	u, err := url.Parse(c.upstream)
 	if err != nil || u.Hostname() == "" || net.ParseIP(u.Hostname()) != nil {
 		return
@@ -342,7 +399,10 @@ func lookupHostsFile(target string) []string {
 
 func (c *dohClient) exchange(m *dns.Msg) (*dns.Msg, error) {
 	if c.upstream == "" {
-		return nil, fmt.Errorf("DoH adresi tanımlı değil")
+		return nil, fmt.Errorf("DoH / DoT adresi tanımlı değil")
+	}
+	if strings.HasPrefix(strings.ToLower(c.upstream), "tls://") {
+		return c.exchangeDoT(m)
 	}
 	packed, err := m.Pack()
 	if err != nil {
@@ -372,4 +432,80 @@ func (c *dohClient) exchange(m *dns.Msg) (*dns.Msg, error) {
 		return nil, err
 	}
 	return out, nil
+}
+
+// exchangeDoT: RFC 7858 DNS-over-TLS (tls://host[:853]) üzerinden şifreli DNS sorgusu.
+// Sunucu adını aynı döngüsüz bootstrap önbelleğiyle çözer, SNI doğrulamasını korur.
+func (c *dohClient) exchangeDoT(m *dns.Msg) (*dns.Msg, error) {
+	host, port, ok := parseDoTAddr(c.upstream)
+	if !ok {
+		return nil, fmt.Errorf("geçersiz DoT adresi: %s", c.upstream)
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 8*time.Second)
+	defer cancel()
+
+	var targets []string
+	if net.ParseIP(host) != nil {
+		targets = []string{host}
+	} else {
+		ips, err := c.resolveHost(ctx, host)
+		if err != nil || len(ips) == 0 {
+			if len(c.bootstraps) == 0 {
+				targets = []string{host}
+			} else {
+				return nil, fmt.Errorf("DoT bootstrap %s çözülemedi: %v", host, err)
+			}
+		} else {
+			targets = ips
+		}
+	}
+
+	var tlsCfg *tls.Config
+	if c.tlsConfig != nil {
+		tlsCfg = c.tlsConfig.Clone()
+		if tlsCfg.ServerName == "" && net.ParseIP(host) == nil {
+			tlsCfg.ServerName = host
+		}
+	} else {
+		tlsCfg = &tls.Config{
+			MinVersion: tls.VersionTLS12,
+		}
+		if net.ParseIP(host) == nil {
+			tlsCfg.ServerName = host
+		}
+	}
+
+	dialer := &net.Dialer{Timeout: 6 * time.Second}
+	var rawConn net.Conn
+	var dialErr error
+	for _, target := range targets {
+		rawConn, dialErr = dialer.DialContext(ctx, "tcp", net.JoinHostPort(target, port))
+		if dialErr == nil {
+			break
+		}
+	}
+	if dialErr != nil {
+		return nil, fmt.Errorf("DoT bağlantı (%s:%s): %v", host, port, dialErr)
+	}
+
+	tlsConn := tls.Client(rawConn, tlsCfg)
+	if dl, hasDL := ctx.Deadline(); hasDL {
+		_ = tlsConn.SetDeadline(dl)
+	}
+	if err := tlsConn.HandshakeContext(ctx); err != nil {
+		_ = tlsConn.Close()
+		return nil, fmt.Errorf("DoT TLS (%s): %v", host, err)
+	}
+	defer tlsConn.Close()
+
+	dc := &dns.Conn{Conn: tlsConn}
+	q := m.Copy()
+	if err := dc.WriteMsg(q); err != nil {
+		return nil, fmt.Errorf("DoT yazma: %v", err)
+	}
+	resp, err := dc.ReadMsg()
+	if err != nil {
+		return nil, fmt.Errorf("DoT okuma: %v", err)
+	}
+	return resp, nil
 }

@@ -167,6 +167,17 @@ func platformDetectedLocalDNS(cfg Config) string {
 	return captureWinLocalDNS(cfg.Adapter)
 }
 
+// platformLocalDNSFingerprint: Windows'ta her yoklamada PowerShell açmamak için boş döner;
+// ağ değişimi net.Interfaces() üzerinden algılanır ve ardından platformRefreshLocalDNS çağrılır.
+func platformLocalDNSFingerprint(_ Config) string {
+	return ""
+}
+
+// platformRefreshLocalDNS: ağ/VPN geçişi sonrası mevcut adaptörde loopback dışı yerel DNS varsa tazeler.
+func platformRefreshLocalDNS(cfg Config) {
+	_ = captureWinLocalDNS(cfg.Adapter)
+}
+
 func platformEnable(cfg Config) error {
 	// 127.0.0.1'e geçmeden önce mevcut yerel/kurumsal DHCP DNS'i sakla (Split-DNS için).
 	captureWinLocalDNS(cfg.Adapter)

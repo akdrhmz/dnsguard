@@ -199,3 +199,96 @@ func (t *topCounter) Top(n int) []KV {
 	}
 	return out
 }
+
+// ---- saatlik / günlük (son 60 dk & son 24 sa) istatistik kovaları ----
+
+type countPair struct {
+	queries int64
+	blocked int64
+}
+
+type timeStats struct {
+	mu      sync.Mutex
+	minutes map[int64]countPair // key = unix / 60
+	hours   map[int64]countPair // key = unix / 3600
+}
+
+func newTimeStats() *timeStats {
+	return &timeStats{
+		minutes: make(map[int64]countPair),
+		hours:   make(map[int64]countPair),
+	}
+}
+
+func (ts *timeStats) record(at time.Time, blocked bool) {
+	if ts == nil {
+		return
+	}
+	minKey := at.Unix() / 60
+	hourKey := at.Unix() / 3600
+
+	ts.mu.Lock()
+	defer ts.mu.Unlock()
+
+	mp := ts.minutes[minKey]
+	mp.queries++
+	if blocked {
+		mp.blocked++
+	}
+	ts.minutes[minKey] = mp
+
+	hp := ts.hours[hourKey]
+	hp.queries++
+	if blocked {
+		hp.blocked++
+	}
+	ts.hours[hourKey] = hp
+
+	if len(ts.minutes) > 120 {
+		cutoff := minKey - 65
+		for k := range ts.minutes {
+			if k < cutoff {
+				delete(ts.minutes, k)
+			}
+		}
+	}
+	if len(ts.hours) > 48 {
+		cutoff := hourKey - 26
+		for k := range ts.hours {
+			if k < cutoff {
+				delete(ts.hours, k)
+			}
+		}
+	}
+}
+
+func (ts *timeStats) snapshot(now time.Time) (hourQ, hourB, dayQ, dayB int64) {
+	if ts == nil {
+		return 0, 0, 0, 0
+	}
+	nowMin := now.Unix() / 60
+	nowHour := now.Unix() / 3600
+	minStart := nowMin - 59
+	hourStart := nowHour - 23
+
+	ts.mu.Lock()
+	defer ts.mu.Unlock()
+
+	for k, p := range ts.minutes {
+		if k >= minStart && k <= nowMin {
+			hourQ += p.queries
+			hourB += p.blocked
+		} else if k < minStart-5 {
+			delete(ts.minutes, k)
+		}
+	}
+	for k, p := range ts.hours {
+		if k >= hourStart && k <= nowHour {
+			dayQ += p.queries
+			dayB += p.blocked
+		} else if k < hourStart-2 {
+			delete(ts.hours, k)
+		}
+	}
+	return hourQ, hourB, dayQ, dayB
+}

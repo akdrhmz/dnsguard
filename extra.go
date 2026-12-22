@@ -235,7 +235,7 @@ func (a *App) ExplainQuery(name, typ string) ExplainQueryResult {
 		res.Error = err.Error()
 		return res
 	}
-	res.Source = "doh"
+	res.Source = a.doh.proto()
 	res.Rcode = dns.RcodeToString[resp.Rcode]
 	res.Blocked = isBlocked(resp)
 	appendExplainAnswers(&res, resp)

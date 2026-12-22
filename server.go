@@ -20,21 +20,38 @@ func startSettingsServer(app *App) {
 
 	mux.HandleFunc("/api/state", func(w http.ResponseWriter, r *http.Request) {
 		st := app.refresh()
+		cfg := app.Config()
+		netCnt, netAt, netReason := app.NetworkStatus()
+		lastNet := ""
+		if !netAt.IsZero() {
+			lastNet = netAt.Format(time.RFC3339)
+		}
+		pauseUntil := ""
+		if pu := app.PauseUntil(); !pu.IsZero() {
+			pauseUntil = pu.Format(time.RFC3339)
+		}
 		writeJSON(w, map[string]any{
-			"version":    Version,
-			"status":     st,
-			"on":         app.IsOn(),
-			"running":    app.running,
-			"enabled":    app.enabled,
-			"config":     app.Config(),
-			"autostart":  platformAutostart(),
-			"stats":      app.GetStats(),
-			"error":      app.LastError(),
-			"os":         runtime.GOOS,
-			"blocklist":  app.BlocklistCount(),
-			"whitelist":  app.WhitelistCount(),
-			"cache":      app.CacheSize(),
-			"uptime_sec": int64(time.Since(app.since).Seconds()),
+			"version":             Version,
+			"status":              st,
+			"on":                  app.IsOn(),
+			"running":             app.running,
+			"enabled":             app.enabled,
+			"paused":              app.IsPaused(),
+			"pause_remaining_sec": app.PauseRemaining(),
+			"pause_until":         pauseUntil,
+			"proto":               upstreamProto(cfg.Upstream),
+			"network_changes":     netCnt,
+			"last_network_change": lastNet,
+			"last_network_reason": netReason,
+			"config":              cfg,
+			"autostart":           platformAutostart(),
+			"stats":               app.GetStats(),
+			"error":               app.LastError(),
+			"os":                  runtime.GOOS,
+			"blocklist":           app.BlocklistCount(),
+			"whitelist":           app.WhitelistCount(),
+			"cache":               app.CacheSize(),
+			"uptime_sec":          int64(time.Since(app.since).Seconds()),
 		})
 	})
 
@@ -78,6 +95,56 @@ func startSettingsServer(app *App) {
 	mux.HandleFunc("/api/restart", func(w http.ResponseWriter, r *http.Request) {
 		err := app.Restart()
 		writeJSON(w, map[string]any{"ok": err == nil, "status": app.StateText(), "error": errString(err)})
+	})
+
+	// Geçici duraklatma (5 dk / 15 dk / 1 saat vb.)
+	mux.HandleFunc("/api/pause", func(w http.ResponseWriter, r *http.Request) {
+		if r.Method != http.MethodPost {
+			http.Error(w, "POST gerekli", http.StatusMethodNotAllowed)
+			return
+		}
+		var in struct {
+			Minutes int `json:"minutes"`
+			Seconds int `json:"seconds"`
+		}
+		_ = json.NewDecoder(r.Body).Decode(&in)
+		var d time.Duration
+		switch {
+		case in.Seconds > 0:
+			d = time.Duration(in.Seconds) * time.Second
+		case in.Minutes > 0:
+			d = time.Duration(in.Minutes) * time.Minute
+		default:
+			d = 5 * time.Minute
+		}
+		err := app.Pause(d)
+		writeJSON(w, map[string]any{
+			"ok":                  err == nil,
+			"paused":              app.IsPaused(),
+			"pause_remaining_sec": app.PauseRemaining(),
+			"status":              app.StateText(),
+			"error":               errString(err),
+		})
+	})
+
+	mux.HandleFunc("/api/resume", func(w http.ResponseWriter, r *http.Request) {
+		app.Resume()
+		writeJSON(w, map[string]any{
+			"ok":     true,
+			"paused": app.IsPaused(),
+			"status": app.StateText(),
+		})
+	})
+
+	// Ağ / VPN / Tailscale değişimlerinde Split-DNS ve upstream IP önbelleğini elle yenileme.
+	mux.HandleFunc("/api/splitdns/refresh", func(w http.ResponseWriter, r *http.Request) {
+		app.RefreshSplitDNS("elle yenileme")
+		netCnt, _, _ := app.NetworkStatus()
+		writeJSON(w, map[string]any{
+			"ok":              true,
+			"network_changes": netCnt,
+			"cache":           app.CacheSize(),
+		})
 	})
 
 	mux.HandleFunc("/api/autostart", func(w http.ResponseWriter, r *http.Request) {

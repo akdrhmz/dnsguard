@@ -225,6 +225,14 @@ func platformDetectedLocalDNS(_ Config) string {
 	return ""
 }
 
+// platformLocalDNSFingerprint: ağ izleyici için ucuz yerel DNS parmak izi.
+func platformLocalDNSFingerprint(cfg Config) string {
+	return platformDetectedLocalDNS(cfg)
+}
+
+// platformRefreshLocalDNS: Linux'ta resolv.conf her sorguda taze okunur.
+func platformRefreshLocalDNS(_ Config) {}
+
 // platformPreferDark / platformApplyWindowTheme: Linux'ta Qt6 sistem paletini doğrudan kullanır.
 func platformPreferDark() (bool, bool)            { return false, false }
 func platformApplyWindowTheme(_ uintptr, _ bool)  {}

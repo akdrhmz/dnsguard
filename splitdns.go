@@ -3,6 +3,7 @@ package main
 import (
 	"context"
 	"net"
+	"sort"
 	"strconv"
 	"strings"
 	"time"
@@ -130,7 +131,8 @@ func parseResolvConfLocalDNS(content string) string {
 // firstBootstrapUDP: bootstrap listesindeki ilk düz DNS (IP[:port]) adresini döndürür.
 func firstBootstrapUDP(bootstrap string) string {
 	for _, entry := range parseBootstrapList(bootstrap) {
-		if strings.HasPrefix(entry, "https://") || strings.HasPrefix(entry, "http://") {
+		low := strings.ToLower(entry)
+		if strings.HasPrefix(low, "https://") || strings.HasPrefix(low, "http://") || strings.HasPrefix(low, "tls://") {
 			continue
 		}
 		if addr := isUsableLocalDNS(entry); addr != "" {
@@ -138,6 +140,50 @@ func firstBootstrapUDP(bootstrap string) string {
 		}
 	}
 	return ""
+}
+
+// networkFingerprint: etkin ağ arayüzlerinin IP listesi, Tailscale/VPN varlığı ve
+// (Linux'ta) resolv.conf yerel DNS'inden deterministik bir parmak izi üretir.
+// Ağ/VPN/Tailscale değişimlerini sıfır alt süreç maliyetiyle algılamak için kullanılır.
+func networkFingerprint(cfg Config) string {
+	ifaces, err := net.Interfaces()
+	if err != nil {
+		return ""
+	}
+	var parts []string
+	for _, ifc := range ifaces {
+		if ifc.Flags&net.FlagUp == 0 || ifc.Flags&net.FlagLoopback != 0 {
+			continue
+		}
+		addrs, err := ifc.Addrs()
+		if err != nil || len(addrs) == 0 {
+			continue
+		}
+		var ips []string
+		for _, a := range addrs {
+			var ip net.IP
+			switch v := a.(type) {
+			case *net.IPNet:
+				ip = v.IP
+			case *net.IPAddr:
+				ip = v.IP
+			}
+			if ip == nil || ip.IsLoopback() || ip.IsLinkLocalUnicast() || ip.IsLinkLocalMulticast() {
+				continue
+			}
+			ips = append(ips, ip.String())
+		}
+		if len(ips) == 0 {
+			continue
+		}
+		sort.Strings(ips)
+		parts = append(parts, ifc.Name+"="+strings.Join(ips, ","))
+	}
+	sort.Strings(parts)
+	if localDNS := platformLocalDNSFingerprint(cfg); localDNS != "" {
+		parts = append(parts, "dns="+localDNS)
+	}
+	return strings.Join(parts, ";")
 }
 
 // exchangeDirectDNS: DSCP CS1 işaretli soketle doğrudan UDP (gerekirse TCP) DNS sorgusu atar.

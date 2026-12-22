@@ -15,7 +15,7 @@ import (
 
 // Version — uygulama sürümü (tepsi, panel ve --status çıktısında görünür).
 // const değil: derlemede `-X main.Version=...` ile test sürümü verilebilsin.
-var Version = "0.5.3"
+var Version = "0.6.0"
 
 type KV struct {
 	Name  string `json:"name"`
@@ -23,10 +23,14 @@ type KV struct {
 }
 
 type Stats struct {
-	Queries int64     `json:"queries"`
-	Blocked int64     `json:"blocked"`
-	Since   time.Time `json:"since"`
-	Top     []KV      `json:"top"`
+	Queries     int64     `json:"queries"`
+	Blocked     int64     `json:"blocked"`
+	HourQueries int64     `json:"hour_queries"`
+	HourBlocked int64     `json:"hour_blocked"`
+	DayQueries  int64     `json:"day_queries"`
+	DayBlocked  int64     `json:"day_blocked"`
+	Since       time.Time `json:"since"`
+	Top         []KV      `json:"top"`
 }
 
 type App struct {
@@ -46,9 +50,19 @@ type App struct {
 
 	platformChecked time.Time
 
-	cache *dnsCache
-	sf    *flightGroup
-	top   *topCounter
+	// Geçici duraklatma (filtre atlanır, şifreli filtresiz DNS kullanılır, süre bitince otomatik açılır)
+	pauseUntil time.Time
+	pauseTimer *time.Timer
+
+	// Ağ / VPN / Tailscale geçiş takibi (Split-DNS otomatik yenileme)
+	netChanges    int
+	lastNetChange time.Time
+	lastNetReason string
+
+	cache  *dnsCache
+	sf     *flightGroup
+	top    *topCounter
+	tstats *timeStats
 
 	qlog *queryLog
 	blk  *blockList
@@ -61,15 +75,16 @@ type App struct {
 func NewApp() *App {
 	cfg := loadConfig()
 	a := &App{
-		cfg:   cfg,
-		doh:   newDoHClient(cfg.Upstream, cfg.Bootstrap),
-		since: time.Now(),
-		cache: newDNSCache(),
-		sf:    newFlightGroup(),
-		top:   newTopCounter(),
-		qlog:  newQueryLog(200),
-		blk:   newBlockList(blocklistPath()),
-		wlt:   newBlockList(whitelistPath()),
+		cfg:    cfg,
+		doh:    newDoHClient(cfg.Upstream, cfg.Bootstrap),
+		since:  time.Now(),
+		cache:  newDNSCache(),
+		sf:     newFlightGroup(),
+		top:    newTopCounter(),
+		tstats: newTimeStats(),
+		qlog:   newQueryLog(200),
+		blk:    newBlockList(blocklistPath()),
+		wlt:    newBlockList(whitelistPath()),
 	}
 	a.enabled, _ = platformEnabled(cfg)
 	return a
@@ -133,6 +148,47 @@ func (a *App) handle(w dns.ResponseWriter, r *dns.Msg) {
 		return
 	}
 
+	// Geçici duraklatma aktifse: filtreleme ve önbellek atlanır (Split-DNS çalışmaya devam eder).
+	if a.IsPaused() {
+		if splitResp, splitSrc := a.trySplitDNS(r, q); splitResp != nil {
+			out := splitResp.Copy()
+			out.Id = r.Id
+			a.mu.Lock()
+			a.queries++
+			a.lastErr = ""
+			a.mu.Unlock()
+			a.tstats.record(start, false)
+			a.logQueryRaw(q, false, splitSrc, start)
+			_ = w.WriteMsg(out)
+			return
+		}
+		resp, err := a.sf.Do("pause:"+cacheKey(q), func() (*dns.Msg, error) {
+			return a.exchangeUnfiltered(r)
+		})
+		if err != nil {
+			a.mu.Lock()
+			a.lastErr = err.Error()
+			a.queries++
+			a.mu.Unlock()
+			a.tstats.record(start, false)
+			a.logQuery(q, nil, "hata", start)
+			m := new(dns.Msg)
+			m.SetRcode(r, dns.RcodeServerFailure)
+			_ = w.WriteMsg(m)
+			return
+		}
+		out := resp.Copy()
+		out.Id = r.Id
+		a.mu.Lock()
+		a.queries++
+		a.lastErr = ""
+		a.mu.Unlock()
+		a.tstats.record(start, false)
+		a.logQueryRaw(q, false, "duraklatıldı", start)
+		_ = w.WriteMsg(out)
+		return
+	}
+
 	// Yerel izin listesi (izin.txt): hem kara listeyi hem AdGuard/upstream filtresini atlar.
 	if a.wlt != nil && a.wlt.matches(q.Name) {
 		if splitResp, splitSrc := a.trySplitDNS(r, q); splitResp != nil {
@@ -142,6 +198,7 @@ func (a *App) handle(w dns.ResponseWriter, r *dns.Msg) {
 			a.queries++
 			a.lastErr = ""
 			a.mu.Unlock()
+			a.tstats.record(start, false)
 			a.logQueryRaw(q, false, splitSrc, start)
 			_ = w.WriteMsg(out)
 			return
@@ -152,6 +209,7 @@ func (a *App) handle(w dns.ResponseWriter, r *dns.Msg) {
 			a.queries++
 			a.lastErr = ""
 			a.mu.Unlock()
+			a.tstats.record(start, false)
 			a.logQueryRaw(q, false, "izin (önbellek)", start)
 			_ = w.WriteMsg(cached)
 			return
@@ -169,6 +227,7 @@ func (a *App) handle(w dns.ResponseWriter, r *dns.Msg) {
 			a.lastErr = err.Error()
 			a.queries++
 			a.mu.Unlock()
+			a.tstats.record(start, false)
 			a.logQuery(q, nil, "hata", start)
 			m := new(dns.Msg)
 			m.SetRcode(r, dns.RcodeServerFailure)
@@ -181,6 +240,7 @@ func (a *App) handle(w dns.ResponseWriter, r *dns.Msg) {
 		a.queries++
 		a.lastErr = ""
 		a.mu.Unlock()
+		a.tstats.record(start, false)
 		a.logQueryRaw(q, false, "izin", start)
 		_ = w.WriteMsg(out)
 		return
@@ -203,6 +263,7 @@ func (a *App) handle(w dns.ResponseWriter, r *dns.Msg) {
 		a.queries++
 		a.lastErr = ""
 		a.mu.Unlock()
+		a.tstats.record(start, false)
 		a.logQueryRaw(q, false, splitSrc, start)
 		_ = w.WriteMsg(out)
 		return
@@ -229,6 +290,7 @@ func (a *App) handle(w dns.ResponseWriter, r *dns.Msg) {
 		a.lastErr = err.Error()
 		a.queries++
 		a.mu.Unlock()
+		a.tstats.record(start, false)
 		a.logQuery(q, nil, "hata", start)
 		m := new(dns.Msg)
 		m.SetRcode(r, dns.RcodeServerFailure)
@@ -238,7 +300,7 @@ func (a *App) handle(w dns.ResponseWriter, r *dns.Msg) {
 	out := resp.Copy()
 	out.Id = r.Id
 	a.count(q, out)
-	a.logQuery(q, out, "doh", start)
+	a.logQuery(q, out, a.doh.proto(), start)
 	_ = w.WriteMsg(out)
 }
 
@@ -357,7 +419,7 @@ func allowNets(list string) []netip.Prefix {
 	return out
 }
 
-// count: sayaçlar + "en çok engellenen" listesi.
+// count: sayaçlar + saatlik/günlük kovalar + "en çok engellenen" listesi.
 func (a *App) count(q dns.Question, m *dns.Msg) {
 	blocked := isBlocked(m)
 	a.mu.Lock()
@@ -367,7 +429,8 @@ func (a *App) count(q dns.Question, m *dns.Msg) {
 	}
 	a.lastErr = ""
 	a.mu.Unlock()
-	if blocked {
+	a.tstats.record(time.Now(), blocked)
+	if blocked && a.top != nil {
 		a.top.inc(q.Name)
 	}
 }
@@ -537,12 +600,153 @@ func (a *App) refresh() string {
 	return a.StateText()
 }
 
+func formatCountdown(sec int64) string {
+	if sec <= 0 {
+		return "00:00"
+	}
+	h := sec / 3600
+	m := (sec % 3600) / 60
+	s := sec % 60
+	if h > 0 {
+		return fmt.Sprintf("%d:%02d:%02d", h, m, s)
+	}
+	return fmt.Sprintf("%02d:%02d", m, s)
+}
+
+func (a *App) isPausedLocked() bool {
+	return !a.pauseUntil.IsZero() && time.Now().Before(a.pauseUntil)
+}
+
+func (a *App) clearPauseLocked() {
+	if a.pauseTimer != nil {
+		a.pauseTimer.Stop()
+		a.pauseTimer = nil
+	}
+	a.pauseUntil = time.Time{}
+}
+
+// Pause: filtrelemeyi belirli bir süre için geçici olarak duraklatır.
+// Sistem yönlendirmesine veya UAC/sudo'ya dokunmadan sorgular şifreli filtresiz DNS'ten geçer;
+// süre bitince koruma otomatik olarak devam eder.
+func (a *App) Pause(d time.Duration) error {
+	if d <= 0 {
+		return fmt.Errorf("geçersiz duraklatma süresi")
+	}
+	a.mu.Lock()
+	if !a.enabled {
+		a.mu.Unlock()
+		return fmt.Errorf("koruma zaten kapalı")
+	}
+	a.clearPauseLocked()
+	until := time.Now().Add(d)
+	a.pauseUntil = until
+	a.pauseTimer = time.AfterFunc(d, func() {
+		a.mu.Lock()
+		// Başka bir Pause/Resume çağrısı zamanlayıcıyı değiştirmediyse sonlandır.
+		if !a.pauseUntil.Equal(until) {
+			a.mu.Unlock()
+			return
+		}
+		a.pauseUntil = time.Time{}
+		a.pauseTimer = nil
+		a.mu.Unlock()
+		a.ClearCache()
+		notify("dnsguard", "Geçici duraklatma sona erdi — koruma yeniden etkin")
+	})
+	a.mu.Unlock()
+	return nil
+}
+
+// Resume: geçici duraklatmayı hemen bitirir ve korumaya geri döner.
+func (a *App) Resume() {
+	a.mu.Lock()
+	wasPaused := a.isPausedLocked()
+	a.clearPauseLocked()
+	a.mu.Unlock()
+	if wasPaused {
+		a.ClearCache()
+	}
+}
+
+func (a *App) IsPaused() bool {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	return a.isPausedLocked()
+}
+
+func (a *App) PauseRemaining() int64 {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	if !a.isPausedLocked() {
+		return 0
+	}
+	rem := int64(time.Until(a.pauseUntil).Round(time.Second).Seconds())
+	if rem < 1 {
+		rem = 1
+	}
+	return rem
+}
+
+func (a *App) PauseUntil() time.Time {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	if !a.isPausedLocked() {
+		return time.Time{}
+	}
+	return a.pauseUntil
+}
+
+// RefreshSplitDNS: ağ/VPN/Tailscale geçişi sonrası DNS önbelleğini ve upstream IP önbelleğini tazeler.
+func (a *App) RefreshSplitDNS(reason string) {
+	cfg := a.Config()
+	platformRefreshLocalDNS(cfg)
+	a.ClearCache()
+	if a.doh != nil {
+		a.doh.resetHosts()
+		ctx, cancel := context.WithTimeout(context.Background(), 4*time.Second)
+		a.doh.prime(ctx)
+		cancel()
+	}
+	a.mu.Lock()
+	a.netChanges++
+	a.lastNetChange = time.Now()
+	a.lastNetReason = reason
+	a.mu.Unlock()
+}
+
+func (a *App) NetworkStatus() (changes int, last time.Time, reason string) {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	return a.netChanges, a.lastNetChange, a.lastNetReason
+}
+
+// networkWatcher: ağ arayüzleri, VPN/Tailscale veya resolv.conf değiştiğinde
+// Split-DNS ve upstream IP önbelleğini otomatik yeniler.
+func (a *App) networkWatcher() {
+	prev := networkFingerprint(a.Config())
+	for {
+		time.Sleep(6 * time.Second)
+		cur := networkFingerprint(a.Config())
+		if cur == "" || cur == prev {
+			continue
+		}
+		prev = cur
+		a.RefreshSplitDNS("ağ/VPN değişimi")
+	}
+}
+
 func (a *App) StateText() string {
 	a.mu.Lock()
 	defer a.mu.Unlock()
 	switch {
 	case !a.running:
 		return "KAPALI (proxy durdu)"
+	case a.enabled && a.isPausedLocked():
+		rem := int64(time.Until(a.pauseUntil).Round(time.Second).Seconds())
+		if rem < 1 {
+			rem = 1
+		}
+		return "DURAKLATILDI (" + formatCountdown(rem) + ")"
 	case a.enabled && !a.proxyOK:
 		return "AÇIK (proxy sorunlu)"
 	case a.enabled:
@@ -553,13 +757,18 @@ func (a *App) StateText() string {
 }
 
 func (a *App) IsOn() bool {
-	return strings.HasPrefix(a.StateText(), "AÇIK")
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	return a.running && a.enabled
 }
 
 func (a *App) GetStats() Stats {
 	a.mu.Lock()
 	s := Stats{Queries: a.queries, Blocked: a.blocked, Since: a.since}
 	a.mu.Unlock()
+	if a.tstats != nil {
+		s.HourQueries, s.HourBlocked, s.DayQueries, s.DayBlocked = a.tstats.snapshot(time.Now())
+	}
 	if a.top != nil {
 		s.Top = a.top.Top(10)
 	}
@@ -605,6 +814,23 @@ func (a *App) Diag() []string {
 	en, _ := platformEnabled(cfg)
 	autostart := platformAutostart()
 	stats := a.GetStats()
+	netCnt, netAt, netReason := a.NetworkStatus()
+	netSummary := "henüz yok"
+	if netCnt > 0 {
+		netSummary = fmt.Sprintf("%d kez (son: %s · %s)", netCnt, netAt.Format("15:04:05"), netReason)
+	}
+	localDNS := firstBootstrapUDP(cfg.Bootstrap)
+	if localDNS == "" {
+		localDNS = platformDetectedLocalDNS(cfg)
+	}
+	hPct := 0.0
+	if stats.HourQueries > 0 {
+		hPct = float64(stats.HourBlocked) * 100 / float64(stats.HourQueries)
+	}
+	dPct := 0.0
+	if stats.DayQueries > 0 {
+		dPct = float64(stats.DayBlocked) * 100 / float64(stats.DayQueries)
+	}
 	return []string{
 		fmt.Sprintf("sürüm         : %s", Version),
 		fmt.Sprintf("engelleme     : %s", st),
@@ -612,15 +838,20 @@ func (a *App) Diag() []string {
 		fmt.Sprintf("proxy cevap   : %s (%s)", evetHayir(proxyOK), pmsg),
 		fmt.Sprintf("filtre        : %s (%s)", evetHayir(blocked), bmsg),
 		fmt.Sprintf("yönlendirme   : %s", evetHayir(en)),
-		fmt.Sprintf("upstream      : %s", cfg.Upstream),
+		fmt.Sprintf("upstream      : %s (%s)", cfg.Upstream, strings.ToUpper(upstreamProto(cfg.Upstream))),
 		fmt.Sprintf("bootstrap     : %s", pf(cfg.Bootstrap)),
+		fmt.Sprintf("yerel DNS     : %s", pf(localDNS)),
 		fmt.Sprintf("yerel alanlar : %s", pf(cfg.LocalDomains)),
+		fmt.Sprintf("ağ yenileme   : %s", netSummary),
 		fmt.Sprintf("açılışta açık : %s", evetHayir(autostart)),
 		fmt.Sprintf("yerel kural   : %d (%s)", a.BlocklistCount(), blocklistPath()),
 		fmt.Sprintf("izin listesi  : %d (%s)", a.WhitelistCount(), whitelistPath()),
 		fmt.Sprintf("önbellek      : %d kayıt", a.CacheSize()),
 		fmt.Sprintf("LAN modu      : %s", evetHayir(cfg.LAN)),
-		fmt.Sprintf("sorgu/engel   : %d / %d", stats.Queries, stats.Blocked),
+		fmt.Sprintf("sorgu/engel   : %d / %d (1sa: %d/%d %%%.1f · 24sa: %d/%d %%%.1f)",
+			stats.Queries, stats.Blocked,
+			stats.HourBlocked, stats.HourQueries, hPct,
+			stats.DayBlocked, stats.DayQueries, dPct),
 		fmt.Sprintf("son hata      : %s", nz(a.LastError())),
 	}
 }
@@ -677,12 +908,12 @@ func (a *App) Test() (bool, string) {
 func (a *App) Enable() error {
 	cfg := a.Config()
 	if cfg.Upstream == "" {
-		return fmt.Errorf("önce ayarlardan DoH adresi girin")
+		return fmt.Errorf("önce ayarlardan DoH / DoT adresi girin")
 	}
 	if err := a.startServer(); err != nil {
 		return err
 	}
-	// Yönlendirme açılmadan önce DoH sunucusunun IP'sini önbelleğe al.
+	// Yönlendirme açılmadan önce DoH/DoT sunucusunun IP'sini önbelleğe al.
 	pctx, pcancel := context.WithTimeout(context.Background(), 5*time.Second)
 	a.doh.prime(pctx)
 	pcancel()
@@ -696,6 +927,7 @@ func (a *App) Enable() error {
 	}
 	a.mu.Lock()
 	a.enabled = true
+	a.clearPauseLocked()
 	a.mu.Unlock()
 	return nil
 }
@@ -704,6 +936,7 @@ func (a *App) Disable() error {
 	err := platformDisable(a.Config())
 	a.mu.Lock()
 	a.enabled = false
+	a.clearPauseLocked()
 	a.mu.Unlock()
 	return err
 }

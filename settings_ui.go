@@ -182,6 +182,12 @@ func runSettingsWindow() {
 			"QPushButton:disabled { background: %s; color: %s; border-color: %s; }",
 		th.redBg, th.red, th.red, th.red, th.cardAlt, th.muted, th.border,
 	)
+	amberBtnStyle := fmt.Sprintf(
+		"QPushButton { background: %s; color: %s; border: 1px solid %s; border-radius: 8px; padding: 5px 12px; font-weight: 600; }"+
+			"QPushButton:hover { background: %s; color: #ffffff; }"+
+			"QPushButton:disabled { background: %s; color: %s; border-color: %s; }",
+		th.amberBg, th.amber, th.amber, th.amber, th.cardAlt, th.muted, th.border,
+	)
 
 	root := qt.NewQVBoxLayout(dlg.QWidget)
 	root.SetContentsMargins(14, 12, 14, 12)
@@ -208,7 +214,7 @@ func runSettingsWindow() {
 	titleCol.SetSpacing(2)
 	lblTitle := qt.NewQLabel3("dnsguard")
 	lblTitle.SetStyleSheet(fmt.Sprintf("font-size: 18px; font-weight: 700; color: %s; border: none; background: transparent;", th.text))
-	lblSub := qt.NewQLabel3("Yerel DoH DNS & Reklam Engelleme · v" + Version)
+	lblSub := qt.NewQLabel3("Yerel DoH / DoT DNS & Reklam Engelleme · v" + Version)
 	lblSub.SetStyleSheet(fmt.Sprintf("font-size: 12px; color: %s; border: none; background: transparent;", th.muted))
 	titleCol.AddWidget(lblTitle.QWidget)
 	titleCol.AddWidget(lblSub.QWidget)
@@ -275,6 +281,30 @@ func runSettingsWindow() {
 	actRow.AddStretch()
 	actLay.AddLayout(actRow.QLayout)
 
+	// Geçici Duraklatma & Split-DNS Yenileme Satırı
+	pauseRow := qt.NewQHBoxLayout2()
+	pauseRow.SetSpacing(6)
+	lblPause := qt.NewQLabel3("Geçici duraklat:")
+	lblPause.SetStyleSheet(fmt.Sprintf("font-size: 12px; font-weight: 600; color: %s; border: none; background: transparent;", th.muted))
+	bPause5 := qt.NewQPushButton3("5 dk")
+	bPause5.SetStyleSheet(amberBtnStyle)
+	bPause15 := qt.NewQPushButton3("15 dk")
+	bPause15.SetStyleSheet(amberBtnStyle)
+	bPause60 := qt.NewQPushButton3("1 saat")
+	bPause60.SetStyleSheet(amberBtnStyle)
+	bResume := qt.NewQPushButton3("Devam Et")
+	bResume.SetStyleSheet(greenBtnStyle)
+	bResume.SetVisible(false)
+	bRefreshSplit := qt.NewQPushButton3("Split-DNS Yenile")
+	pauseRow.AddWidget(lblPause.QWidget)
+	pauseRow.AddWidget(bPause5.QWidget)
+	pauseRow.AddWidget(bPause15.QWidget)
+	pauseRow.AddWidget(bPause60.QWidget)
+	pauseRow.AddWidget(bResume.QWidget)
+	pauseRow.AddStretch()
+	pauseRow.AddWidget(bRefreshSplit.QWidget)
+	actLay.AddLayout(pauseRow.QLayout)
+
 	cbAuto := qt.NewQCheckBox3("Bilgisayar açılınca reklam engelleme otomatik başlasın")
 	actLay.AddWidget(cbAuto.QWidget)
 
@@ -287,20 +317,26 @@ func runSettingsWindow() {
 	actLay.AddWidget(hint.QWidget)
 	ls.AddWidget(actCard.QWidget)
 
-	// En Çok Engellenen Alan Adları Kartı
+	// En Çok Engellenen Alan Adları + Saatlik / Günlük Özet Kartı
 	topCard := qt.NewQFrame(wState)
 	topCard.SetStyleSheet(fmt.Sprintf("QFrame { background: %s; border: 1px solid %s; border-radius: 10px; }", th.cardAlt, th.border))
 	topLay := qt.NewQVBoxLayout(topCard.QWidget)
 	topLay.SetContentsMargins(14, 11, 14, 11)
 	topLay.SetSpacing(6)
+	topHdrRow := qt.NewQHBoxLayout2()
 	lblTopHdr := qt.NewQLabel3("En Çok Engellenen Alan Adları")
 	lblTopHdr.SetStyleSheet(fmt.Sprintf("font-size: 12px; font-weight: 700; color: %s; border: none; background: transparent;", th.text))
-	topLay.AddWidget(lblTopHdr.QWidget)
+	lblRateSummary := qt.NewQLabel3("Son 1 saat: —  ·  Son 24 saat: —")
+	lblRateSummary.SetStyleSheet(fmt.Sprintf("font-size: 11px; font-weight: 600; color: %s; border: none; background: transparent;", th.muted))
+	topHdrRow.AddWidget(lblTopHdr.QWidget)
+	topHdrRow.AddStretch()
+	topHdrRow.AddWidget(lblRateSummary.QWidget)
+	topLay.AddLayout(topHdrRow.QLayout)
 	txtTop := qt.NewQPlainTextEdit(nil)
 	txtTop.SetReadOnly(true)
 	txtTop.SetFont(mono)
 	txtTop.SetLineWrapMode(qt.QPlainTextEdit__NoWrap)
-	txtTop.SetMinimumHeight(130)
+	txtTop.SetMinimumHeight(125)
 	topLay.AddWidget(txtTop.QWidget)
 	ls.AddWidget(topCard.QWidget)
 
@@ -318,18 +354,57 @@ func runSettingsWindow() {
 	cfgInit := mapObj(stInit, "config")
 	curOS := mapStr(stInit, "os")
 
-	grpDoH := qt.NewQGroupBox3("DoH ve DNS Yönlendirme")
+	grpDoH := qt.NewQGroupBox3("DoH / DoT Sağlayıcı ve DNS Yönlendirme")
 	formDoH := qt.NewQFormLayout(grpDoH.QWidget)
 	formDoH.SetContentsMargins(14, 16, 14, 14)
 	formDoH.SetSpacing(9)
 
+	presets := upstreamPresets()
+	cbPreset := qt.NewQComboBox(nil)
+	for _, p := range presets {
+		cbPreset.AddItem(p.Label)
+	}
+	lblPresetNote := qt.NewQLabel3("Kendi AdGuard Home / DoH / DoT adresinizi girebilir veya hazır bir sağlayıcı seçebilirsiniz.")
+	lblPresetNote.SetWordWrap(true)
+	lblPresetNote.SetStyleSheet(fmt.Sprintf("font-size: 11px; color: %s;", th.muted))
+
 	eDoh := qt.NewQLineEdit(nil)
-	eDoh.SetPlaceholderText("https://dns.example.com/dns-query")
-	eDoh.SetText(mapStr(cfgInit, "upstream"))
+	eDoh.SetPlaceholderText("https://dns.example.com/dns-query veya tls://dns.example.com")
+	initUpstream := mapStr(cfgInit, "upstream")
+	eDoh.SetText(initUpstream)
+
+	// Mevcut upstream adresine uyan hazır profil varsa seçili getir.
+	for i, p := range presets {
+		if i == 0 || p.Upstream == "" {
+			continue
+		}
+		if strings.EqualFold(initUpstream, p.Upstream) ||
+			(strings.Contains(p.Upstream, "nextdns.io") && strings.Contains(strings.ToLower(initUpstream), "nextdns.io") &&
+				upstreamProto(initUpstream) == upstreamProto(p.Upstream)) {
+			cbPreset.SetCurrentIndex(i)
+			lblPresetNote.SetText(p.Note)
+			break
+		}
+	}
 
 	eBoot := qt.NewQLineEdit(nil)
 	eBoot.SetPlaceholderText("192.168.1.1, 1.1.1.1 veya https://1.1.1.1/dns-query")
 	eBoot.SetText(mapStr(cfgInit, "bootstrap"))
+
+	cbPreset.OnCurrentIndexChanged(func(idx int) {
+		if idx <= 0 || idx >= len(presets) {
+			lblPresetNote.SetText("Kendi AdGuard Home / DoH / DoT adresinizi girebilir veya hazır bir sağlayıcı seçebilirsiniz.")
+			return
+		}
+		p := presets[idx]
+		eDoh.SetText(p.Upstream)
+		if p.Bootstrap != "" {
+			eBoot.SetText(p.Bootstrap)
+		}
+		if p.Note != "" {
+			lblPresetNote.SetText(p.Note)
+		}
+	})
 
 	eLocalDomains := qt.NewQLineEdit(nil)
 	eLocalDomains.SetPlaceholderText("örn. kurum.local, sirket.dc (*.local, *.lan, *.dc ve *.ts.net yerleşik desteklenir)")
@@ -347,7 +422,9 @@ func runSettingsWindow() {
 	ePanel.SetPlaceholderText("https://adguard.example.com (isteğe bağlı)")
 	ePanel.SetText(mapStr(cfgInit, "panel"))
 
-	formDoH.AddRow3("DoH adresi:", eDoh.QWidget)
+	formDoH.AddRow3("Sağlayıcı profili:", cbPreset.QWidget)
+	formDoH.AddRow3("", lblPresetNote.QWidget)
+	formDoH.AddRow3("Upstream (DoH/DoT):", eDoh.QWidget)
 	formDoH.AddRow3("Bootstrap DNS:", eBoot.QWidget)
 	formDoH.AddRow3("Yerel / iç alanlar:", eLocalDomains.QWidget)
 	formDoH.AddRow3("Dinleme adresi:", eListen.QWidget)
@@ -446,7 +523,7 @@ func runSettingsWindow() {
 		cbLogStatus.AddItem(opt)
 	}
 	cbLogSource := qt.NewQComboBox(nil)
-	for _, opt := range []string{"Tüm kaynaklar", "doh", "kural", "izin", "yerel", "tailscale", "önbellek", "hata"} {
+	for _, opt := range []string{"Tüm kaynaklar", "doh", "dot", "kural", "izin", "yerel", "tailscale", "önbellek", "duraklatıldı", "hata"} {
 		cbLogSource.AddItem(opt)
 	}
 
@@ -745,6 +822,9 @@ func runSettingsWindow() {
 			case strings.HasPrefix(e.Source, "izin"):
 				statusTxt = "İZİN"
 				statusBrush = colAccentBrush
+			case e.Source == "duraklatıldı":
+				statusTxt = "DURAKLAT"
+				statusBrush = colAmberBrush
 			case e.Source == "hata":
 				statusTxt = "HATA"
 				statusBrush = colAmberBrush
@@ -857,11 +937,25 @@ func runSettingsWindow() {
 			return
 		}
 		on := boolFromAny(s["on"])
+		paused := boolFromAny(s["paused"])
+		pauseRem := int64(numVal(s["pause_remaining_sec"]))
 		txt := mapStr(s, "status")
 		ver := mapStr(s, "version")
-		lblSub.SetText("Yerel DoH DNS & Reklam Engelleme · v" + ver)
+		proto := strings.ToUpper(mapStr(s, "proto"))
+		if proto == "" {
+			proto = "DOH"
+		}
+		lblSub.SetText(fmt.Sprintf("Yerel %s DNS & Reklam Engelleme · v%s", proto, ver))
 
 		switch {
+		case paused:
+			lblBadge.SetText("● DURAKLATILDI (" + formatCountdown(pauseRem) + ")")
+			lblBadge.SetStyleSheet(fmt.Sprintf(
+				"font-size: 12px; font-weight: 700; color: %s; background: %s; border: 1px solid %s; border-radius: 14px; padding: 5px 14px;",
+				th.amber, th.amberBg, th.amber,
+			))
+			bQuickToggle.SetText("Devam Et")
+			bQuickToggle.SetStyleSheet(greenBtnStyle)
 		case txt == "AÇIK":
 			lblBadge.SetText("● KORUMA AÇIK")
 			lblBadge.SetStyleSheet(fmt.Sprintf(
@@ -891,23 +985,36 @@ func runSettingsWindow() {
 		stats := mapObj(s, "stats")
 		qCnt := int64(numVal(stats["queries"]))
 		bCnt := int64(numVal(stats["blocked"]))
+		hQ := int64(numVal(stats["hour_queries"]))
+		hB := int64(numVal(stats["hour_blocked"]))
+		dQ := int64(numVal(stats["day_queries"]))
+		dB := int64(numVal(stats["day_blocked"]))
 		upSec := int64(numVal(s["uptime_sec"]))
 		cacheCnt := int64(numVal(s["cache"]))
 		blkCnt := int64(numVal(s["blocklist"]))
 		wltCnt := int64(numVal(s["whitelist"]))
 
 		vQueries.SetText(fmt.Sprintf("%d", qCnt))
-		sQueries.SetText("çalışma süresi: " + formatUptime(upSec))
+		sQueries.SetText(fmt.Sprintf("1sa: %d · süre: %s", hQ, formatUptime(upSec)))
 		vBlocked.SetText(fmt.Sprintf("%d", bCnt))
+		sBlocked.SetText(fmt.Sprintf("1sa: %d · 24sa: %d", hB, dB))
 		ratio := 0.0
 		if qCnt > 0 {
 			ratio = float64(bCnt) * 100.0 / float64(qCnt)
 		}
+		hRatio := 0.0
+		if hQ > 0 {
+			hRatio = float64(hB) * 100.0 / float64(hQ)
+		}
+		dRatio := 0.0
+		if dQ > 0 {
+			dRatio = float64(dB) * 100.0 / float64(dQ)
+		}
 		vRatio.SetText(fmt.Sprintf("%%%.1f", ratio))
+		sRatio.SetText(fmt.Sprintf("1sa: %%%.1f · 24sa: %%%.1f", hRatio, dRatio))
 		vRules.SetText(fmt.Sprintf("%d / %d·%d", cacheCnt, blkCnt, wltCnt))
-		sBlocked.SetText("reklam ve izleyici")
-		sRatio.SetText("engelleme oranı")
 		sRules.SetText("önbellek · kara / izin")
+		lblRateSummary.SetText(fmt.Sprintf("Son 1 saat: %d/%d (%%%.1f)  ·  Son 24 saat: %d/%d (%%%.1f)", hB, hQ, hRatio, dB, dQ, dRatio))
 
 		// Top engellenenler
 		if topArr, ok := stats["top"].([]any); ok && len(topArr) > 0 {
@@ -941,6 +1048,10 @@ func runSettingsWindow() {
 
 		bOn.SetEnabled(!on)
 		bOff.SetEnabled(on)
+		bPause5.SetEnabled(on)
+		bPause15.SetEnabled(on)
+		bPause60.SetEnabled(on)
+		bResume.SetVisible(paused)
 		cbAuto.SetChecked(boolFromAny(s["autostart"]))
 
 		cfgNow := mapObj(s, "config")
@@ -977,14 +1088,48 @@ func runSettingsWindow() {
 		refresh()
 	}
 
+	doPause := func(mins int) {
+		r, err := apiPost("/api/pause", map[string]any{"minutes": mins})
+		if err != nil || !boolFromAny(r["ok"]) {
+			errMsg := mapStr(r, "error")
+			if err != nil {
+				errMsg = err.Error()
+			}
+			setHint("Duraklatılamadı: "+errMsg, th.red, th.redBg)
+		} else {
+			setHint(fmt.Sprintf("⏸ Koruma %d dakika duraklatıldı (süre bitince otomatik açılır).", mins), th.amber, th.amberBg)
+		}
+		refresh()
+	}
+	doResume := func() {
+		_, _ = apiPost("/api/resume", nil)
+		setHint("✓ Duraklatma bitti — koruma yeniden etkin.", th.green, th.greenBg)
+		refresh()
+	}
+
 	bOn.OnClicked(doEnable)
 	bOff.OnClicked(doDisable)
+	bPause5.OnClicked(func() { doPause(5) })
+	bPause15.OnClicked(func() { doPause(15) })
+	bPause60.OnClicked(func() { doPause(60) })
+	bResume.OnClicked(doResume)
+	bRefreshSplit.OnClicked(func() {
+		_, _ = apiPost("/api/splitdns/refresh", nil)
+		setHint("✓ Split-DNS ve upstream IP önbelleği yenilendi.", th.green, th.greenBg)
+		refresh()
+	})
 	bQuickToggle.OnClicked(func() {
-		if s, err := apiGet("/api/state"); err == nil && boolFromAny(s["on"]) {
-			doDisable()
-		} else {
-			doEnable()
+		if s, err := apiGet("/api/state"); err == nil {
+			if boolFromAny(s["paused"]) {
+				doResume()
+				return
+			}
+			if boolFromAny(s["on"]) {
+				doDisable()
+				return
+			}
 		}
+		doEnable()
 	})
 	bTest.OnClicked(func() {
 		setHint("Bağlantı ve filtre test ediliyor…", th.accent, th.card)
@@ -1030,9 +1175,9 @@ func runSettingsWindow() {
 	})
 
 	bSave.OnClicked(func() {
-		adapter := cbAdapter.CurrentText()
-		if adapter == "(otomatik: ilk etkin adaptör)" {
-			adapter = ""
+		adapter := ""
+		if cbAdapter.CurrentIndex() > 0 {
+			adapter = cbAdapter.CurrentText()
 		}
 		body := map[string]any{
 			"upstream":      strings.TrimSpace(eDoh.Text()),
