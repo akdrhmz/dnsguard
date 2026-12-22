@@ -7,7 +7,7 @@ Linux'ta **nftables yönlendirmesi** kullanır: kullanıcı süreçlerinin 53/ud
 yerel DoH proxy'ye çevrilir, internet ayarlarına dokunulmaz. Windows'ta adaptör DNS'i
 127.0.0.1 (ve IPv6 için ::1) yapılır.
 
-Sürüm: **0.5.2**
+Sürüm: **0.5.3**
 
 ## Hakkında
 
@@ -25,8 +25,12 @@ ayarlarını elle değiştirmeden, cihazdaki tüm uygulamaların DNS sorguların
   yönlendirilir.
 - **Windows:** adaptör DNS'ini 127.0.0.1 ve ::1 yapar, sistem tepsisi simgesiyle çalışır.
 - **Arayüz:** Modern Qt6 masaüstü penceresi (Linux + Windows aynı kod; sekmeler: Genel
-  Bakış, Ayarlar, Son Sorgular [arama + filtre], Kara Liste [hızlı ekleme], Tanı & Test
+  Bakış, Ayarlar, Son Sorgular [tıklanabilir tablo + durum/kaynak/metin filtreleri + tek
+  tıkla İzin Ver / Engelle], İzin Listesi [whitelist], Kara Liste [hızlı ekleme], Tanı & Test
   [canlı alan adı sorgulama + panoya kopyalama]; açık/koyu tema).
+- **Yerel izin listesi (whitelist):** `izin.txt` — hem yerel kara listeyi hem AdGuard/upstream
+  filtresini atlayarak filtresiz şifreli DoH (`1.1.1.1` / `9.9.9.9` → yedek bootstrap) ile çözer;
+  AdGuard paneline girmeden Son Sorgular'dan tek tıkla eklenir.
 - **Yerel kara liste:** `kural.txt` — satır başına bir alan adı; kendisi + alt alan
   adları engellenir (A → 0.0.0.0, AAAA → ::). AdGuard/upstream olmadan da filtre.
 - **Sorgu günlüğü:** son 200 sorgu (ad, tip, engelli mi, kaynak, süre) pencerede.

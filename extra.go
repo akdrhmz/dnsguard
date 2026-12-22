@@ -59,16 +59,22 @@ func (a *App) SaveBlocklist(text string) error {
 	return nil
 }
 
-// AddBlockRule: tek bir alan adını kural.txt'ye ekler (zaten varsa tekrarlamaz).
+// AddBlockRule: tek bir alan adını kural.txt'ye ekler (zaten varsa tekrarlamaz,
+// izin listesinde varsa oradan çıkarır).
 func (a *App) AddBlockRule(raw string) (int, error) {
 	parsed := parseBlockRules(raw)
 	if len(parsed) == 0 {
 		return a.BlocklistCount(), fmt.Errorf("geçerli bir alan adı girin")
 	}
 	domain := parsed[0]
+	// İzin listesinde varsa çakışmayı kaldır
+	if cleaned, removed := removeDomainFromText(a.WhitelistText(), domain); removed {
+		_ = a.SaveWhitelist(cleaned)
+	}
 	cur := a.BlocklistText()
 	for _, existing := range parseBlockRules(cur) {
 		if existing == domain {
+			a.ClearCache()
 			return a.BlocklistCount(), nil
 		}
 	}
@@ -79,6 +85,69 @@ func (a *App) AddBlockRule(raw string) (int, error) {
 		return a.BlocklistCount(), err
 	}
 	return a.BlocklistCount(), nil
+}
+
+// ---- yerel izin listesi (whitelist: izin.txt) ----
+
+func (a *App) WhitelistCount() int {
+	if a.wlt == nil {
+		return 0
+	}
+	return a.wlt.count()
+}
+
+func (a *App) WhitelistText() string {
+	b, err := os.ReadFile(whitelistPath())
+	if err != nil {
+		return ""
+	}
+	return string(b)
+}
+
+func (a *App) SaveWhitelist(text string) error {
+	p := whitelistPath()
+	if err := os.MkdirAll(configDir(), 0o755); err != nil {
+		return err
+	}
+	if !strings.HasSuffix(text, "\n") && text != "" {
+		text += "\n"
+	}
+	if err := os.WriteFile(p, []byte(text), 0o644); err != nil {
+		return err
+	}
+	if a.wlt != nil {
+		a.wlt.forceReload()
+	}
+	a.ClearCache()
+	return nil
+}
+
+// AddWhitelistRule: tek bir alan adını izin.txt'ye ekler (zaten varsa tekrarlamaz,
+// yerel kara listede varsa oradan çıkarır ve DNS önbelleğini temizler).
+func (a *App) AddWhitelistRule(raw string) (int, error) {
+	parsed := parseBlockRules(raw)
+	if len(parsed) == 0 {
+		return a.WhitelistCount(), fmt.Errorf("geçerli bir alan adı girin")
+	}
+	domain := parsed[0]
+	// Kara listede varsa çakışmayı kaldır
+	if cleaned, removed := removeDomainFromText(a.BlocklistText(), domain); removed {
+		_ = a.SaveBlocklist(cleaned)
+	}
+	cur := a.WhitelistText()
+	for _, existing := range parseBlockRules(cur) {
+		if existing == domain {
+			a.ClearCache()
+			return a.WhitelistCount(), nil
+		}
+	}
+	if cur != "" && !strings.HasSuffix(cur, "\n") {
+		cur += "\n"
+	}
+	if err := a.SaveWhitelist(cur + domain + "\n"); err != nil {
+		return a.WhitelistCount(), err
+	}
+	return a.WhitelistCount(), nil
 }
 
 // ---- --query tanısı ----
@@ -108,7 +177,36 @@ func (a *App) ExplainQuery(name, typ string) ExplainQueryResult {
 		res.Source = "hata"
 		return res
 	}
-	if a.blk.matches(name) {
+	m := new(dns.Msg)
+	m.SetQuestion(dns.Fqdn(name), qtype)
+	m.RecursionDesired = true
+
+	// 1) Yerel izin listesi (whitelist) — kara liste ve upstream filtresini atlar.
+	if a.wlt != nil && a.wlt.matches(name) {
+		start := time.Now()
+		if splitResp, splitSrc := a.trySplitDNS(m, m.Question[0]); splitResp != nil {
+			res.Ms = time.Since(start).Milliseconds()
+			res.Source = splitSrc
+			res.Rcode = dns.RcodeToString[splitResp.Rcode]
+			appendExplainAnswers(&res, splitResp)
+			return res
+		}
+		resp, err := a.exchangeUnfiltered(m)
+		res.Ms = time.Since(start).Milliseconds()
+		if err != nil {
+			res.Source = "hata"
+			res.Error = err.Error()
+			return res
+		}
+		res.Source = "izin"
+		res.Blocked = false
+		res.Rcode = dns.RcodeToString[resp.Rcode]
+		appendExplainAnswers(&res, resp)
+		return res
+	}
+
+	// 2) Yerel kara liste (kural.txt)
+	if a.blk != nil && a.blk.matches(name) {
 		res.Source, res.Blocked = "kural", true
 		switch qtype {
 		case dns.TypeA:
@@ -122,26 +220,12 @@ func (a *App) ExplainQuery(name, typ string) ExplainQueryResult {
 		}
 		return res
 	}
-	m := new(dns.Msg)
-	m.SetQuestion(dns.Fqdn(name), qtype)
-	m.RecursionDesired = true
 	start := time.Now()
 	if splitResp, splitSrc := a.trySplitDNS(m, m.Question[0]); splitResp != nil {
 		res.Ms = time.Since(start).Milliseconds()
 		res.Source = splitSrc
 		res.Rcode = dns.RcodeToString[splitResp.Rcode]
-		for _, rr := range splitResp.Answer {
-			switch v := rr.(type) {
-			case *dns.A:
-				res.Addresses = append(res.Addresses, v.A.String())
-			case *dns.AAAA:
-				res.Addresses = append(res.Addresses, v.AAAA.String())
-			case *dns.CNAME:
-				res.Addresses = append(res.Addresses, fmt.Sprintf("CNAME %s", v.Target))
-			default:
-				res.Addresses = append(res.Addresses, rr.String())
-			}
-		}
+		appendExplainAnswers(&res, splitResp)
 		return res
 	}
 	resp, err := a.doh.exchange(m)
@@ -154,6 +238,11 @@ func (a *App) ExplainQuery(name, typ string) ExplainQueryResult {
 	res.Source = "doh"
 	res.Rcode = dns.RcodeToString[resp.Rcode]
 	res.Blocked = isBlocked(resp)
+	appendExplainAnswers(&res, resp)
+	return res
+}
+
+func appendExplainAnswers(res *ExplainQueryResult, resp *dns.Msg) {
 	for _, rr := range resp.Answer {
 		switch v := rr.(type) {
 		case *dns.A:
@@ -166,7 +255,6 @@ func (a *App) ExplainQuery(name, typ string) ExplainQueryResult {
 			res.Addresses = append(res.Addresses, rr.String())
 		}
 	}
-	return res
 }
 
 // formatQueryLine: sorgu günlüğünün tek satırı (Qt / Win32 pencereleri ortak).

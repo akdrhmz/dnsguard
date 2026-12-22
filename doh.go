@@ -228,11 +228,23 @@ func resolveViaBootstrap(ctx context.Context, bootstrap, host string) ([]string,
 	return ips, nil
 }
 
-func resolveViaDoHBootstrap(ctx context.Context, endpoint, host string) ([]string, error) {
-	m := new(dns.Msg)
-	m.SetQuestion(dns.Fqdn(host), dns.TypeA)
-	m.RecursionDesired = true
-	packed, err := m.Pack()
+// unfilteredDoHHTTP: whitelist (izin listesi) ve IP tabanlı DoH bootstrap için paylaşılan HTTP/2 istemcisi.
+var unfilteredDoHHTTP = &http.Client{
+	Timeout: 4 * time.Second,
+	Transport: &http.Transport{
+		TLSClientConfig:     &tls.Config{MinVersion: tls.VersionTLS12},
+		MaxIdleConns:        16,
+		MaxIdleConnsPerHost: 8,
+		IdleConnTimeout:     60 * time.Second,
+		ForceAttemptHTTP2:   true,
+	},
+}
+
+// exchangeDoHEndpoint: RFC 8484 POST ile belirtilen DoH ucuna doğrudan DNS sorgusu gönderir.
+func exchangeDoHEndpoint(ctx context.Context, endpoint string, reqMsg *dns.Msg) (*dns.Msg, error) {
+	q := reqMsg.Copy()
+	q.Id = 0
+	packed, err := q.Pack()
 	if err != nil {
 		return nil, err
 	}
@@ -243,26 +255,31 @@ func resolveViaDoHBootstrap(ctx context.Context, endpoint, host string) ([]strin
 	req.Header.Set("Content-Type", "application/dns-message")
 	req.Header.Set("Accept", "application/dns-message")
 
-	hc := &http.Client{
-		Timeout: 4 * time.Second,
-		Transport: &http.Transport{
-			TLSClientConfig: &tls.Config{MinVersion: tls.VersionTLS12},
-		},
-	}
-	resp, err := hc.Do(req)
+	resp, err := unfilteredDoHHTTP.Do(req)
 	if err != nil {
 		return nil, err
 	}
 	defer resp.Body.Close()
 	if resp.StatusCode != http.StatusOK {
-		return nil, fmt.Errorf("doh bootstrap %s: %s", endpoint, resp.Status)
+		return nil, fmt.Errorf("doh %s: %s", endpoint, resp.Status)
 	}
-	body, err := io.ReadAll(io.LimitReader(resp.Body, 32<<10))
+	body, err := io.ReadAll(io.LimitReader(resp.Body, 64<<10))
 	if err != nil {
 		return nil, err
 	}
 	out := new(dns.Msg)
 	if err := out.Unpack(body); err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
+func resolveViaDoHBootstrap(ctx context.Context, endpoint, host string) ([]string, error) {
+	m := new(dns.Msg)
+	m.SetQuestion(dns.Fqdn(host), dns.TypeA)
+	m.RecursionDesired = true
+	out, err := exchangeDoHEndpoint(ctx, endpoint, m)
+	if err != nil {
 		return nil, err
 	}
 	var ips []string

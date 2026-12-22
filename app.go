@@ -15,7 +15,7 @@ import (
 
 // Version — uygulama sürümü (tepsi, panel ve --status çıktısında görünür).
 // const değil: derlemede `-X main.Version=...` ile test sürümü verilebilsin.
-var Version = "0.5.2"
+var Version = "0.5.3"
 
 type KV struct {
 	Name  string `json:"name"`
@@ -52,6 +52,10 @@ type App struct {
 
 	qlog *queryLog
 	blk  *blockList
+	wlt  *blockList
+
+	// testler için filtresiz çözümleyici kancası (nil ise exchangeUnfiltered varsayılanı çalışır)
+	unfilteredFn func(*dns.Msg) (*dns.Msg, error)
 }
 
 func NewApp() *App {
@@ -65,9 +69,48 @@ func NewApp() *App {
 		top:   newTopCounter(),
 		qlog:  newQueryLog(200),
 		blk:   newBlockList(blocklistPath()),
+		wlt:   newBlockList(whitelistPath()),
 	}
 	a.enabled, _ = platformEnabled(cfg)
 	return a
+}
+
+// exchangeUnfiltered: izin listesindeki (whitelist) alan adlarını AdGuard/upstream
+// filtresini atlayarak şifreli filtresiz DoH (1.1.1.1 / 9.9.9.9) veya yedek olarak
+// yerel bootstrap DNS üzerinden çözer.
+func (a *App) exchangeUnfiltered(r *dns.Msg) (*dns.Msg, error) {
+	if a.unfilteredFn != nil {
+		return a.unfilteredFn(r)
+	}
+	var lastErr error
+	for _, ep := range []string{"https://1.1.1.1/dns-query", "https://9.9.9.9/dns-query"} {
+		ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+		resp, err := exchangeDoHEndpoint(ctx, ep, r)
+		cancel()
+		if err == nil && resp != nil {
+			return resp, nil
+		}
+		lastErr = err
+	}
+	// Harici DoH güvenlik duvarında engelliyse yerel bootstrap DNS'e düş
+	cfg := a.Config()
+	target := firstBootstrapUDP(cfg.Bootstrap)
+	if target == "" {
+		target = platformDetectedLocalDNS(cfg)
+	}
+	if target != "" {
+		ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+		resp, err := exchangeDirectDNS(ctx, target, r, 2*time.Second)
+		cancel()
+		if err == nil && resp != nil {
+			return resp, nil
+		}
+		lastErr = err
+	}
+	if lastErr == nil {
+		lastErr = fmt.Errorf("filtresiz DNS sunucusuna ulaşılamadı")
+	}
+	return nil, lastErr
 }
 
 // ---- proxy ----
@@ -90,8 +133,61 @@ func (a *App) handle(w dns.ResponseWriter, r *dns.Msg) {
 		return
 	}
 
+	// Yerel izin listesi (izin.txt): hem kara listeyi hem AdGuard/upstream filtresini atlar.
+	if a.wlt != nil && a.wlt.matches(q.Name) {
+		if splitResp, splitSrc := a.trySplitDNS(r, q); splitResp != nil {
+			out := splitResp.Copy()
+			out.Id = r.Id
+			a.mu.Lock()
+			a.queries++
+			a.lastErr = ""
+			a.mu.Unlock()
+			a.logQueryRaw(q, false, splitSrc, start)
+			_ = w.WriteMsg(out)
+			return
+		}
+		if cached, ok := a.cache.get(q); ok {
+			cached.Id = r.Id
+			a.mu.Lock()
+			a.queries++
+			a.lastErr = ""
+			a.mu.Unlock()
+			a.logQueryRaw(q, false, "izin (önbellek)", start)
+			_ = w.WriteMsg(cached)
+			return
+		}
+		resp, err := a.sf.Do("wlt:"+cacheKey(q), func() (*dns.Msg, error) {
+			m, err := a.exchangeUnfiltered(r)
+			if err != nil {
+				return nil, err
+			}
+			a.cache.put(q, m)
+			return m, nil
+		})
+		if err != nil {
+			a.mu.Lock()
+			a.lastErr = err.Error()
+			a.queries++
+			a.mu.Unlock()
+			a.logQuery(q, nil, "hata", start)
+			m := new(dns.Msg)
+			m.SetRcode(r, dns.RcodeServerFailure)
+			_ = w.WriteMsg(m)
+			return
+		}
+		out := resp.Copy()
+		out.Id = r.Id
+		a.mu.Lock()
+		a.queries++
+		a.lastErr = ""
+		a.mu.Unlock()
+		a.logQueryRaw(q, false, "izin", start)
+		_ = w.WriteMsg(out)
+		return
+	}
+
 	// Yerel kara liste (kural.txt): kendisi ya da alt alan adı.
-	if a.blk.matches(q.Name) {
+	if a.blk != nil && a.blk.matches(q.Name) {
 		m := a.localBlockResponse(r, q)
 		a.count(q, m)
 		a.logQuery(q, m, "kural", start)
@@ -521,6 +617,7 @@ func (a *App) Diag() []string {
 		fmt.Sprintf("yerel alanlar : %s", pf(cfg.LocalDomains)),
 		fmt.Sprintf("açılışta açık : %s", evetHayir(autostart)),
 		fmt.Sprintf("yerel kural   : %d (%s)", a.BlocklistCount(), blocklistPath()),
+		fmt.Sprintf("izin listesi  : %d (%s)", a.WhitelistCount(), whitelistPath()),
 		fmt.Sprintf("önbellek      : %d kayıt", a.CacheSize()),
 		fmt.Sprintf("LAN modu      : %s", evetHayir(cfg.LAN)),
 		fmt.Sprintf("sorgu/engel   : %d / %d", stats.Queries, stats.Blocked),

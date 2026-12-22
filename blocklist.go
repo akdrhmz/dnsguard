@@ -104,6 +104,7 @@ func parseBlockRules(text string) []string {
 		if len(fields) > 1 && !looksLikeDomain(fields[len(fields)-1]) && looksLikeDomain(fields[0]) {
 			d = fields[0]
 		}
+		d = strings.TrimPrefix(d, "@@")
 		d = strings.TrimPrefix(d, "||")
 		d = strings.TrimPrefix(d, "|")
 		d = strings.TrimSuffix(d, "^")
@@ -155,4 +156,29 @@ func (b *blockList) count() int {
 	b.mu.RLock()
 	defer b.mu.RUnlock()
 	return len(b.rules)
+}
+
+// removeDomainFromText: kural metninden belirtilen alan adına karşılık gelen satırları çıkarır.
+// Yorum satırları ve diğer kurallar aynen korunur.
+func removeDomainFromText(text, target string) (string, bool) {
+	parsed := parseBlockRules(target)
+	if len(parsed) == 0 {
+		return text, false
+	}
+	want := parsed[0]
+	lines := strings.Split(text, "\n")
+	out := make([]string, 0, len(lines))
+	removed := false
+	for _, line := range lines {
+		rules := parseBlockRules(line)
+		if len(rules) == 1 && rules[0] == want {
+			removed = true
+			continue
+		}
+		out = append(out, line)
+	}
+	if !removed {
+		return text, false
+	}
+	return strings.Join(out, "\n"), true
 }

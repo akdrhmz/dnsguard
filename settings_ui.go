@@ -10,6 +10,7 @@ import (
 	"os"
 	"runtime"
 	"strings"
+	"time"
 
 	qt "github.com/mappu/miqt/qt6"
 )
@@ -428,7 +429,7 @@ func runSettingsWindow() {
 	tabs.AddTab(wCfg, "Ayarlar")
 
 	// =========================================================================
-	// Sekme 3: Son Sorgular (Arama + Sadece Engellenenler Filtresi)
+	// Sekme 3: Son Sorgular (Etkileşimli Tablo + Filtreler + Hızlı Whitelist/Kara Liste)
 	// =========================================================================
 	wLog := qt.NewQWidget(nil)
 	ll := qt.NewQVBoxLayout(wLog)
@@ -438,28 +439,119 @@ func runSettingsWindow() {
 	rowFilter := qt.NewQHBoxLayout2()
 	rowFilter.SetSpacing(8)
 	eLogFilter := qt.NewQLineEdit(nil)
-	eLogFilter.SetPlaceholderText("Alan adı veya kaynak ara (örn. google, yerel, tailscale, kural)…")
-	cbOnlyBlocked := qt.NewQCheckBox3("Sadece engellenenler")
+	eLogFilter.SetPlaceholderText("Alan adı ara (örn. google, doubleclick, banka)…")
+
+	cbLogStatus := qt.NewQComboBox(nil)
+	for _, opt := range []string{"Tüm durumlar", "Engellenenler", "Geçenler", "İzinli (Whitelist)", "Hatalar"} {
+		cbLogStatus.AddItem(opt)
+	}
+	cbLogSource := qt.NewQComboBox(nil)
+	for _, opt := range []string{"Tüm kaynaklar", "doh", "kural", "izin", "yerel", "tailscale", "önbellek", "hata"} {
+		cbLogSource.AddItem(opt)
+	}
+
 	lblLogCount := qt.NewQLabel3("")
 	lblLogCount.SetStyleSheet(fmt.Sprintf("font-size: 12px; color: %s;", th.muted))
 	bRefreshLog := qt.NewQPushButton3("Yenile")
 	bClearLog := qt.NewQPushButton3("Temizle")
 	rowFilter.AddWidget(eLogFilter.QWidget)
-	rowFilter.AddWidget(cbOnlyBlocked.QWidget)
+	rowFilter.AddWidget(cbLogStatus.QWidget)
+	rowFilter.AddWidget(cbLogSource.QWidget)
 	rowFilter.AddWidget(lblLogCount.QWidget)
 	rowFilter.AddWidget(bRefreshLog.QWidget)
 	rowFilter.AddWidget(bClearLog.QWidget)
 	ll.AddLayout(rowFilter.QLayout)
 
-	txtLog := qt.NewQPlainTextEdit(nil)
-	txtLog.SetReadOnly(true)
-	txtLog.SetFont(mono)
-	txtLog.SetLineWrapMode(qt.QPlainTextEdit__NoWrap)
-	ll.AddWidget(txtLog.QWidget)
+	tblLog := qt.NewQTableWidget3(0, 6)
+	tblLog.SetHorizontalHeaderLabels([]string{"Saat", "Durum", "Tip", "Alan Adı", "Kaynak", "Süre"})
+	tblLog.SetEditTriggers(qt.QAbstractItemView__NoEditTriggers)
+	tblLog.SetSelectionBehavior(qt.QAbstractItemView__SelectRows)
+	tblLog.SetSelectionMode(qt.QAbstractItemView__SingleSelection)
+	tblLog.SetAlternatingRowColors(true)
+	tblLog.SetShowGrid(false)
+	tblLog.VerticalHeader().SetVisible(false)
+	hdrLog := tblLog.HorizontalHeader()
+	hdrLog.SetSectionResizeMode(qt.QHeaderView__Interactive)
+	hdrLog.SetSectionResizeMode2(3, qt.QHeaderView__Stretch)
+	tblLog.SetColumnWidth(0, 74)
+	tblLog.SetColumnWidth(1, 88)
+	tblLog.SetColumnWidth(2, 54)
+	tblLog.SetColumnWidth(4, 118)
+	tblLog.SetColumnWidth(5, 68)
+	ll.AddWidget(tblLog.QWidget)
+
+	// Seçili sorgu için hızlı Whitelist / Kara Liste çubuğu
+	actLogFrame := qt.NewQFrame(wLog)
+	actLogFrame.SetStyleSheet(fmt.Sprintf(
+		"QFrame { background: %s; border: 1px solid %s; border-radius: 10px; }",
+		th.cardAlt, th.border,
+	))
+	actLogLay := qt.NewQVBoxLayout(actLogFrame.QWidget)
+	actLogLay.SetContentsMargins(12, 9, 12, 9)
+	actLogLay.SetSpacing(6)
+
+	rowLogAct := qt.NewQHBoxLayout2()
+	rowLogAct.SetSpacing(8)
+	lblLogSel := qt.NewQLabel3("Seçili alan:")
+	lblLogSel.SetStyleSheet(fmt.Sprintf("font-size: 12px; font-weight: 600; color: %s; border: none;", th.muted))
+	eLogSel := qt.NewQLineEdit(nil)
+	eLogSel.SetPlaceholderText("Tablodan bir satıra tıklayın veya alan adı yazın…")
+	bLogAllow := qt.NewQPushButton3("✓ İzin Ver (Whitelist)")
+	bLogAllow.SetStyleSheet(greenBtnStyle)
+	bLogBlock := qt.NewQPushButton3("✕ Engelle")
+	bLogBlock.SetStyleSheet(dangerBtnStyle)
+	rowLogAct.AddWidget(lblLogSel.QWidget)
+	rowLogAct.AddWidget(eLogSel.QWidget)
+	rowLogAct.AddWidget(bLogAllow.QWidget)
+	rowLogAct.AddWidget(bLogBlock.QWidget)
+	actLogLay.AddLayout(rowLogAct.QLayout)
+
+	lblLogActMsg := qt.NewQLabel3("Bir satır seçip tek tıkla İzin Listesi'ne (AdGuard filtresini atlar) veya Kara Liste'ye ekleyebilirsiniz.")
+	lblLogActMsg.SetStyleSheet(fmt.Sprintf("font-size: 12px; color: %s; border: none;", th.muted))
+	actLogLay.AddWidget(lblLogActMsg.QWidget)
+	ll.AddWidget(actLogFrame.QWidget)
 	tabs.AddTab(wLog, "Son Sorgular")
 
 	// =========================================================================
-	// Sekme 4: Kara Liste (Hızlı Ekleme + Tam Düzenleyici)
+	// Sekme 4: İzin Listesi / Whitelist (Hızlı Ekleme + Tam Düzenleyici)
+	// =========================================================================
+	wWlt := qt.NewQWidget(nil)
+	lw := qt.NewQVBoxLayout(wWlt)
+	lw.SetContentsMargins(16, 14, 16, 14)
+	lw.SetSpacing(9)
+
+	rowQuickWlt := qt.NewQHBoxLayout2()
+	rowQuickWlt.SetSpacing(8)
+	eQuickWlt := qt.NewQLineEdit(nil)
+	eQuickWlt.SetPlaceholderText("Hızlı izin ver: alan adı (örn. banka.com, analytics.example.com)")
+	bQuickWlt := qt.NewQPushButton3("İzin Listesine Ekle")
+	bQuickWlt.SetStyleSheet(greenBtnStyle)
+	rowQuickWlt.AddWidget(eQuickWlt.QWidget)
+	rowQuickWlt.AddWidget(bQuickWlt.QWidget)
+	lw.AddLayout(rowQuickWlt.QLayout)
+
+	lblWlt := qt.NewQLabel3("Satır başına bir alan adı (kendisi + tüm alt alan adları). Hem yerel kara listeyi hem AdGuard filtresini atlayarak filtresiz şifreli DNS ile çözülür.")
+	lblWlt.SetWordWrap(true)
+	lblWlt.SetStyleSheet(fmt.Sprintf("font-size: 12px; color: %s;", th.muted))
+	lw.AddWidget(lblWlt.QWidget)
+
+	txtWlt := qt.NewQPlainTextEdit(nil)
+	txtWlt.SetFont(mono)
+	lw.AddWidget(txtWlt.QWidget)
+
+	rowWlt := qt.NewQHBoxLayout2()
+	lblWltMsg := qt.NewQLabel3("")
+	lblWltMsg.SetStyleSheet(fmt.Sprintf("font-size: 12px; font-weight: 600; color: %s;", th.muted))
+	rowWlt.AddWidget(lblWltMsg.QWidget)
+	rowWlt.AddStretch()
+	bSaveWlt := qt.NewQPushButton3("İzin Listesini Kaydet")
+	bSaveWlt.SetStyleSheet(greenBtnStyle)
+	rowWlt.AddWidget(bSaveWlt.QWidget)
+	lw.AddLayout(rowWlt.QLayout)
+	tabs.AddTab(wWlt, "İzin Listesi")
+
+	// =========================================================================
+	// Sekme 5: Kara Liste (Hızlı Ekleme + Tam Düzenleyici)
 	// =========================================================================
 	wBlk := qt.NewQWidget(nil)
 	lb := qt.NewQVBoxLayout(wBlk)
@@ -574,39 +666,141 @@ func runSettingsWindow() {
 		return out
 	}
 
-	var cachedLogLines []string
+	type uiLogEntry struct {
+		TimeStr string
+		Name    string
+		Type    string
+		Blocked bool
+		Source  string
+		Ms      int64
+	}
+	var cachedLogEntries []uiLogEntry
+	var shownLogDomains []string
+
+	colRedBrush := qt.NewQBrush3(qt.NewQColor6(th.red))
+	colGreenBrush := qt.NewQBrush3(qt.NewQColor6(th.green))
+	colAccentBrush := qt.NewQBrush3(qt.NewQColor6(th.accent))
+	colAmberBrush := qt.NewQBrush3(qt.NewQColor6(th.amber))
+	colMutedBrush := qt.NewQBrush3(qt.NewQColor6(th.muted))
+
 	renderLog := func() {
 		q := strings.ToLower(strings.TrimSpace(eLogFilter.Text()))
-		onlyBlk := cbOnlyBlocked.IsChecked()
-		var filtered []string
-		for _, ln := range cachedLogLines {
-			if onlyBlk && !strings.Contains(ln, "ENGELLİ") {
-				continue
-			}
-			if q != "" && !strings.Contains(strings.ToLower(ln), q) {
-				continue
-			}
-			filtered = append(filtered, ln)
+		stIdx := cbLogStatus.CurrentIndex() // 0:Tümü, 1:Engelli, 2:Geçenler, 3:İzinli, 4:Hatalar
+		srcSel := ""
+		if cbLogSource.CurrentIndex() > 0 {
+			srcSel = cbLogSource.CurrentText()
 		}
-		lblLogCount.SetText(fmt.Sprintf("%d / %d kayıt", len(filtered), len(cachedLogLines)))
-		if len(filtered) == 0 {
-			if len(cachedLogLines) == 0 {
-				txtLog.SetPlainText("(henüz sorgu yok)")
-			} else {
-				txtLog.SetPlainText("(filtreyle eşleşen sorgu yok)")
+
+		var filtered []uiLogEntry
+		for _, e := range cachedLogEntries {
+			isWlt := strings.HasPrefix(e.Source, "izin")
+			isErr := e.Source == "hata"
+			switch stIdx {
+			case 1:
+				if !e.Blocked {
+					continue
+				}
+			case 2:
+				if e.Blocked || isErr {
+					continue
+				}
+			case 3:
+				if !isWlt {
+					continue
+				}
+			case 4:
+				if !isErr {
+					continue
+				}
 			}
-			return
+			if srcSel != "" {
+				if srcSel == "izin" {
+					if !isWlt {
+						continue
+					}
+				} else if e.Source != srcSel {
+					continue
+				}
+			}
+			if q != "" {
+				hay := strings.ToLower(e.Name + " " + e.Source + " " + e.Type)
+				if !strings.Contains(hay, q) {
+					continue
+				}
+			}
+			filtered = append(filtered, e)
 		}
-		txtLog.SetPlainText(strings.Join(filtered, "\n"))
+
+		lblLogCount.SetText(fmt.Sprintf("%d / %d kayıt", len(filtered), len(cachedLogEntries)))
+		tblLog.SetRowCount(len(filtered))
+		shownLogDomains = make([]string, len(filtered))
+		for i, e := range filtered {
+			shownLogDomains[i] = e.Name
+			statusTxt := "GEÇTİ"
+			statusBrush := colGreenBrush
+			switch {
+			case e.Blocked:
+				statusTxt = "ENGELLİ"
+				statusBrush = colRedBrush
+			case strings.HasPrefix(e.Source, "izin"):
+				statusTxt = "İZİN"
+				statusBrush = colAccentBrush
+			case e.Source == "hata":
+				statusTxt = "HATA"
+				statusBrush = colAmberBrush
+			}
+
+			itTime := qt.NewQTableWidgetItem2(e.TimeStr)
+			itTime.SetForeground(colMutedBrush)
+			itStatus := qt.NewQTableWidgetItem2(statusTxt)
+			itStatus.SetForeground(statusBrush)
+			itType := qt.NewQTableWidgetItem2(e.Type)
+			itName := qt.NewQTableWidgetItem2(e.Name)
+			itName.SetFont(mono)
+			itSrc := qt.NewQTableWidgetItem2(e.Source)
+			itSrc.SetForeground(colMutedBrush)
+			itMs := qt.NewQTableWidgetItem2(fmt.Sprintf("%d ms", e.Ms))
+			itMs.SetForeground(colMutedBrush)
+
+			tblLog.SetItem(i, 0, itTime)
+			tblLog.SetItem(i, 1, itStatus)
+			tblLog.SetItem(i, 2, itType)
+			tblLog.SetItem(i, 3, itName)
+			tblLog.SetItem(i, 4, itSrc)
+			tblLog.SetItem(i, 5, itMs)
+		}
 	}
 
 	loadLog := func() {
 		r, err := apiGet("/api/querylog")
 		if err != nil {
-			txtLog.SetPlainText("sorgu günlüğü alınamadı: " + err.Error())
+			lblLogCount.SetText("hata")
 			return
 		}
-		cachedLogLines = linesOf(r, "lines")
+		var out []uiLogEntry
+		if arr, ok := r["entries"].([]any); ok {
+			for _, raw := range arr {
+				m, ok := raw.(map[string]any)
+				if !ok {
+					continue
+				}
+				tStr := mapStr(m, "time")
+				if ts, err := time.Parse(time.RFC3339Nano, tStr); err == nil {
+					tStr = ts.Local().Format("15:04:05")
+				} else if len(tStr) >= 19 {
+					tStr = tStr[11:19]
+				}
+				out = append(out, uiLogEntry{
+					TimeStr: tStr,
+					Name:    strings.TrimSuffix(mapStr(m, "name"), "."),
+					Type:    mapStr(m, "type"),
+					Blocked: boolFromAny(m["blocked"]),
+					Source:  mapStr(m, "source"),
+					Ms:      int64(numVal(m["ms"])),
+				})
+			}
+		}
+		cachedLogEntries = out
 		renderLog()
 	}
 
@@ -617,6 +811,15 @@ func runSettingsWindow() {
 			return
 		}
 		txtDiag.SetPlainText(strings.Join(linesOf(r, "lines"), "\n"))
+	}
+
+	loadWlt := func() {
+		r, err := apiGet("/api/whitelist")
+		if err != nil {
+			return
+		}
+		txtWlt.SetPlainText(mapStr(r, "text"))
+		lblWlt.SetText(fmt.Sprintf("Yerel izin listesi (%v kural yüklü) — hem yerel kara listeyi hem AdGuard filtresini atlayarak filtresiz şifreli DNS ile çözülür.", r["count"]))
 	}
 
 	loadBlk := func() {
@@ -691,6 +894,7 @@ func runSettingsWindow() {
 		upSec := int64(numVal(s["uptime_sec"]))
 		cacheCnt := int64(numVal(s["cache"]))
 		blkCnt := int64(numVal(s["blocklist"]))
+		wltCnt := int64(numVal(s["whitelist"]))
 
 		vQueries.SetText(fmt.Sprintf("%d", qCnt))
 		sQueries.SetText("çalışma süresi: " + formatUptime(upSec))
@@ -700,10 +904,10 @@ func runSettingsWindow() {
 			ratio = float64(bCnt) * 100.0 / float64(qCnt)
 		}
 		vRatio.SetText(fmt.Sprintf("%%%.1f", ratio))
-		vRules.SetText(fmt.Sprintf("%d / %d", cacheCnt, blkCnt))
+		vRules.SetText(fmt.Sprintf("%d / %d·%d", cacheCnt, blkCnt, wltCnt))
 		sBlocked.SetText("reklam ve izleyici")
 		sRatio.SetText("engelleme oranı")
-		sRules.SetText("önbellek · kara liste")
+		sRules.SetText("önbellek · kara / izin")
 
 		// Top engellenenler
 		if topArr, ok := stats["top"].([]any); ok && len(topArr) > 0 {
@@ -856,11 +1060,90 @@ func runSettingsWindow() {
 	})
 
 	eLogFilter.OnTextChanged(func(_ string) { renderLog() })
-	cbOnlyBlocked.OnClicked(renderLog)
+	cbLogStatus.OnCurrentIndexChanged(func(_ int) { renderLog() })
+	cbLogSource.OnCurrentIndexChanged(func(_ int) { renderLog() })
 	bRefreshLog.OnClicked(loadLog)
 	bClearLog.OnClicked(func() {
 		_, _ = apiPost("/api/querylog", nil)
+		eLogSel.SetText("")
 		loadLog()
+	})
+	tblLog.OnCellClicked(func(row, _ int) {
+		if row >= 0 && row < len(shownLogDomains) {
+			eLogSel.SetText(shownLogDomains[row])
+		}
+	})
+	bLogAllow.OnClicked(func() {
+		d := strings.TrimSpace(eLogSel.Text())
+		if d == "" {
+			lblLogActMsg.SetText("Önce tablodan bir satır seçin veya alan adı yazın.")
+			lblLogActMsg.SetStyleSheet(fmt.Sprintf("font-size: 12px; font-weight: 600; color: %s; border: none;", th.amber))
+			return
+		}
+		r, err := apiPost("/api/whitelist/add", map[string]any{"domain": d})
+		if err != nil || !boolFromAny(r["ok"]) {
+			lblLogActMsg.SetText("✗ İzin verilemedi: " + mapStr(r, "error"))
+			lblLogActMsg.SetStyleSheet(fmt.Sprintf("font-size: 12px; font-weight: 600; color: %s; border: none;", th.red))
+			return
+		}
+		lblLogActMsg.SetText(fmt.Sprintf("✓ %s izin listesine eklendi (önbellek temizlendi; toplam %v izin).", d, r["count"]))
+		lblLogActMsg.SetStyleSheet(fmt.Sprintf("font-size: 12px; font-weight: 600; color: %s; border: none;", th.green))
+		loadWlt()
+		loadBlk()
+		refresh()
+	})
+	bLogBlock.OnClicked(func() {
+		d := strings.TrimSpace(eLogSel.Text())
+		if d == "" {
+			lblLogActMsg.SetText("Önce tablodan bir satır seçin veya alan adı yazın.")
+			lblLogActMsg.SetStyleSheet(fmt.Sprintf("font-size: 12px; font-weight: 600; color: %s; border: none;", th.amber))
+			return
+		}
+		r, err := apiPost("/api/blocklist/add", map[string]any{"domain": d})
+		if err != nil || !boolFromAny(r["ok"]) {
+			lblLogActMsg.SetText("✗ Engellenemedi: " + mapStr(r, "error"))
+			lblLogActMsg.SetStyleSheet(fmt.Sprintf("font-size: 12px; font-weight: 600; color: %s; border: none;", th.red))
+			return
+		}
+		lblLogActMsg.SetText(fmt.Sprintf("✓ %s kara listeye eklendi (önbellek temizlendi; toplam %v kural).", d, r["count"]))
+		lblLogActMsg.SetStyleSheet(fmt.Sprintf("font-size: 12px; font-weight: 600; color: %s; border: none;", th.red))
+		loadBlk()
+		loadWlt()
+		refresh()
+	})
+
+	doQuickAddWlt := func() {
+		d := strings.TrimSpace(eQuickWlt.Text())
+		if d == "" {
+			return
+		}
+		r, err := apiPost("/api/whitelist/add", map[string]any{"domain": d})
+		if err != nil || !boolFromAny(r["ok"]) {
+			lblWltMsg.SetText("✗ Eklenemedi: " + mapStr(r, "error"))
+			lblWltMsg.SetStyleSheet(fmt.Sprintf("font-size: 12px; font-weight: 600; color: %s;", th.red))
+			return
+		}
+		eQuickWlt.SetText("")
+		lblWltMsg.SetText(fmt.Sprintf("✓ İzin verildi (%v kural yüklü, önbellek temizlendi).", r["count"]))
+		lblWltMsg.SetStyleSheet(fmt.Sprintf("font-size: 12px; font-weight: 600; color: %s;", th.green))
+		loadWlt()
+		loadBlk()
+		refresh()
+	}
+	bQuickWlt.OnClicked(doQuickAddWlt)
+	eQuickWlt.OnReturnPressed(doQuickAddWlt)
+
+	bSaveWlt.OnClicked(func() {
+		r, err := apiPost("/api/whitelist", map[string]any{"text": txtWlt.ToPlainText()})
+		if err != nil || !boolFromAny(r["ok"]) {
+			lblWltMsg.SetText("✗ Kaydedilemedi: " + mapStr(r, "error"))
+			lblWltMsg.SetStyleSheet(fmt.Sprintf("font-size: 12px; font-weight: 600; color: %s;", th.red))
+			return
+		}
+		lblWlt.SetText(fmt.Sprintf("Yerel izin listesi (%v kural yüklü) — hem yerel kara listeyi hem AdGuard filtresini atlayarak filtresiz şifreli DNS ile çözülür.", r["count"]))
+		lblWltMsg.SetText("✓ İzin listesi kaydedildi ve önbellek temizlendi.")
+		lblWltMsg.SetStyleSheet(fmt.Sprintf("font-size: 12px; font-weight: 600; color: %s;", th.green))
+		refresh()
 	})
 
 	doQuickAddBlk := func() {
@@ -878,6 +1161,7 @@ func runSettingsWindow() {
 		lblBlkMsg.SetText(fmt.Sprintf("✓ Eklendi (%v kural yüklü).", r["count"]))
 		lblBlkMsg.SetStyleSheet(fmt.Sprintf("font-size: 12px; font-weight: 600; color: %s;", th.green))
 		loadBlk()
+		loadWlt()
 		refresh()
 	}
 	bQuickBlk.OnClicked(doQuickAddBlk)
@@ -916,6 +1200,8 @@ func runSettingsWindow() {
 		flag := "GEÇTİ"
 		if boolFromAny(r["blocked"]) {
 			flag = "ENGELLİ"
+		} else if strings.HasPrefix(src, "izin") {
+			flag = "İZİN"
 		}
 		if errStr != "" {
 			lblQRes.SetText(fmt.Sprintf("✗ %s (%s) → HATA: %s", name, qtyp, errStr))
@@ -948,13 +1234,16 @@ func runSettingsWindow() {
 		case 2:
 			loadLog()
 		case 3:
-			loadBlk()
+			loadWlt()
 		case 4:
+			loadBlk()
+		case 5:
 			loadDiag()
 		}
 	})
 
 	refresh()
+	loadWlt()
 	loadBlk()
 
 	t := qt.NewQTimer()
@@ -1065,6 +1354,28 @@ QCheckBox {
   color: %[3]s;
   spacing: 8px;
   font-weight: 500;
+}
+QTableWidget {
+  background: %[6]s;
+  alternate-background-color: %[8]s;
+  color: %[3]s;
+  border: 1px solid %[4]s;
+  border-radius: 8px;
+  selection-background-color: %[7]s;
+  selection-color: #ffffff;
+  outline: 0;
+}
+QTableWidget::item {
+  padding: 5px 8px;
+}
+QHeaderView::section {
+  background: %[8]s;
+  color: %[5]s;
+  border: none;
+  border-bottom: 1px solid %[4]s;
+  padding: 6px 8px;
+  font-weight: 700;
+  font-size: 11px;
 }
 `, th.bg, th.card, th.text, th.border, th.muted, th.input, th.accent, th.cardAlt)
 }

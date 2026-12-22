@@ -32,6 +32,7 @@ func startSettingsServer(app *App) {
 			"error":      app.LastError(),
 			"os":         runtime.GOOS,
 			"blocklist":  app.BlocklistCount(),
+			"whitelist":  app.WhitelistCount(),
 			"cache":      app.CacheSize(),
 			"uptime_sec": int64(time.Since(app.since).Seconds()),
 		})
@@ -160,7 +161,54 @@ func startSettingsServer(app *App) {
 			return
 		}
 		cnt, err := app.AddBlockRule(in.Domain)
-		writeJSON(w, map[string]any{"ok": err == nil, "count": cnt, "error": errString(err)})
+		writeJSON(w, map[string]any{
+			"ok":        err == nil,
+			"count":     cnt,
+			"whitelist": app.WhitelistCount(),
+			"error":     errString(err),
+		})
+	})
+
+	// Yerel izin listesi (izin.txt) okuma/yazma.
+	mux.HandleFunc("/api/whitelist", func(w http.ResponseWriter, r *http.Request) {
+		if r.Method == http.MethodPost {
+			var in struct {
+				Text string `json:"text"`
+			}
+			if err := json.NewDecoder(r.Body).Decode(&in); err != nil {
+				http.Error(w, err.Error(), http.StatusBadRequest)
+				return
+			}
+			err := app.SaveWhitelist(in.Text)
+			writeJSON(w, map[string]any{"ok": err == nil, "count": app.WhitelistCount(), "error": errString(err)})
+			return
+		}
+		writeJSON(w, map[string]any{
+			"path":  whitelistPath(),
+			"text":  app.WhitelistText(),
+			"count": app.WhitelistCount(),
+		})
+	})
+
+	mux.HandleFunc("/api/whitelist/add", func(w http.ResponseWriter, r *http.Request) {
+		if r.Method != http.MethodPost {
+			http.Error(w, "POST gerekli", http.StatusMethodNotAllowed)
+			return
+		}
+		var in struct {
+			Domain string `json:"domain"`
+		}
+		if err := json.NewDecoder(r.Body).Decode(&in); err != nil {
+			http.Error(w, err.Error(), http.StatusBadRequest)
+			return
+		}
+		cnt, err := app.AddWhitelistRule(in.Domain)
+		writeJSON(w, map[string]any{
+			"ok":        err == nil,
+			"count":     cnt,
+			"blocklist": app.BlocklistCount(),
+			"error":     errString(err),
+		})
 	})
 
 	// Ayar penceresi: DNS'i değiştirilebilecek adaptör listesi.

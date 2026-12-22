@@ -50,6 +50,12 @@ func blocklistPath() string {
 	return filepath.Join(configDir(), "kural.txt")
 }
 
+// whitelistPath: yerel izin listesi dosyası (satır başına bir alan adı).
+// Bu listedeki alan adları hem yerel kara listeyi hem AdGuard/upstream filtresini atlar.
+func whitelistPath() string {
+	return filepath.Join(configDir(), "izin.txt")
+}
+
 func loadConfig() Config {
 	cfg := defaultConfig()
 	b, err := os.ReadFile(configPath())
