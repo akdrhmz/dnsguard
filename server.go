@@ -2,24 +2,76 @@ package main
 
 import (
 	"bytes"
+	"crypto/rand"
+	"crypto/subtle"
+	"encoding/hex"
 	"encoding/json"
 	"io"
 	"net/http"
 	"os"
+	"path/filepath"
 	"runtime"
+	"strings"
 	"time"
 )
 
-const settingsURL = "http://127.0.0.1:5380/"
+const (
+	settingsURL    = "http://127.0.0.1:5380/"
+	apiTokenHeader = "X-Dnsguard-Token"
+)
 
-// startSettingsServer: yerel JSON köprüsü (yalnız 127.0.0.1). Ayar pencereleri
-// (Qt / Win32) ve CLI komutları çalışan süreçle bu dar API üzerinden konuşur.
-// Tarayıcı arayüzü (HTML/JS) yoktur.
-func startSettingsServer(app *App) {
+func apiTokenPath() string {
+	return filepath.Join(configDir(), "api.token")
+}
+
+func initAPIToken() string {
+	var raw [24]byte
+	_, _ = rand.Read(raw[:])
+	tok := hex.EncodeToString(raw[:])
+	_ = os.MkdirAll(configDir(), 0o700)
+	_ = os.WriteFile(apiTokenPath(), []byte(tok+"\n"), 0o600)
+	return tok
+}
+
+func readAPIToken() string {
+	b, err := os.ReadFile(apiTokenPath())
+	if err != nil {
+		return ""
+	}
+	return strings.TrimSpace(string(b))
+}
+
+// guardLocalAPI: yerel 127.0.0.1:5380 API'sini tarayıcı CSRF/CORS ve DNS-rebinding
+// saldırılarına karşı korur (Origin reddi, Host kısıtı ve 0600 oturum belirteci).
+func guardLocalAPI(token string, next http.Handler) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Header.Get("Origin") != "" {
+			http.Error(w, "tarayıcı kaynaklı istek reddedildi", http.StatusForbidden)
+			return
+		}
+		host := strings.ToLower(strings.TrimSpace(r.Host))
+		if host != "" && host != "127.0.0.1:5380" && host != "localhost:5380" {
+			http.Error(w, "geçersiz Host", http.StatusForbidden)
+			return
+		}
+		if token != "" {
+			got := strings.TrimSpace(r.Header.Get(apiTokenHeader))
+			if subtle.ConstantTimeCompare([]byte(got), []byte(token)) != 1 {
+				http.Error(w, "yetkisiz istek", http.StatusUnauthorized)
+				return
+			}
+		}
+		next.ServeHTTP(w, r)
+	})
+}
+
+func newSettingsMux(app *App) *http.ServeMux {
 	mux := http.NewServeMux()
 
 	mux.HandleFunc("/api/state", func(w http.ResponseWriter, r *http.Request) {
-		st := app.refresh()
+		app.TriggerAsyncRefresh()
+		st := app.StateText()
+		running, enabled := app.RuntimeFlags()
 		cfg := app.Config()
 		netCnt, netAt, netReason := app.NetworkStatus()
 		lastNet := ""
@@ -34,8 +86,8 @@ func startSettingsServer(app *App) {
 			"version":             Version,
 			"status":              st,
 			"on":                  app.IsOn(),
-			"running":             app.running,
-			"enabled":             app.enabled,
+			"running":             running,
+			"enabled":             enabled,
 			"paused":              app.IsPaused(),
 			"pause_remaining_sec": app.PauseRemaining(),
 			"pause_until":         pauseUntil,
@@ -60,7 +112,8 @@ func startSettingsServer(app *App) {
 			http.Error(w, "POST gerekli", http.StatusMethodNotAllowed)
 			return
 		}
-		var in Config
+		// Mevcut yapılandırmayı temel al: JSON'da gönderilmeyen alanlar (örn. AutoOn) silinmesin.
+		in := app.Config()
 		if err := json.NewDecoder(r.Body).Decode(&in); err != nil {
 			http.Error(w, err.Error(), http.StatusBadRequest)
 			return
@@ -305,8 +358,16 @@ func startSettingsServer(app *App) {
 		})
 	})
 
+	return mux
+}
+
+// startSettingsServer: yerel JSON köprüsü (yalnız 127.0.0.1). Ayar pencereleri
+// (Qt) ve CLI komutları çalışan süreçle bu korumalı API üzerinden konuşur.
+func startSettingsServer(app *App) {
+	tok := initAPIToken()
+	handler := guardLocalAPI(tok, newSettingsMux(app))
 	go func() {
-		if err := http.ListenAndServe("127.0.0.1:5380", mux); err != nil {
+		if err := http.ListenAndServe("127.0.0.1:5380", handler); err != nil {
 			app.setErr("ayar sunucusu: " + err.Error())
 		}
 	}()
@@ -326,8 +387,15 @@ func errString(err error) string {
 
 // apiAlive: bir dnsguard örneği 5380'de cevap veriyor mu?
 func apiAlive() bool {
+	req, err := http.NewRequest(http.MethodGet, settingsURL+"api/state", nil)
+	if err != nil {
+		return false
+	}
+	if tok := readAPIToken(); tok != "" {
+		req.Header.Set(apiTokenHeader, tok)
+	}
 	c := http.Client{Timeout: 800 * time.Millisecond}
-	resp, err := c.Get(settingsURL + "api/state")
+	resp, err := c.Do(req)
 	if err != nil {
 		return false
 	}
@@ -346,6 +414,9 @@ func apiPost(path string, body any) (map[string]any, error) {
 		return nil, err
 	}
 	req.Header.Set("Content-Type", "application/json")
+	if tok := readAPIToken(); tok != "" {
+		req.Header.Set(apiTokenHeader, tok)
+	}
 	c := http.Client{Timeout: 20 * time.Second}
 	resp, err := c.Do(req)
 	if err != nil {
@@ -358,8 +429,15 @@ func apiPost(path string, body any) (map[string]any, error) {
 }
 
 func apiGet(path string) (map[string]any, error) {
+	req, err := http.NewRequest(http.MethodGet, settingsURL+path, nil)
+	if err != nil {
+		return nil, err
+	}
+	if tok := readAPIToken(); tok != "" {
+		req.Header.Set(apiTokenHeader, tok)
+	}
 	c := http.Client{Timeout: 20 * time.Second}
-	resp, err := c.Get(settingsURL + path)
+	resp, err := c.Do(req)
 	if err != nil {
 		return nil, err
 	}

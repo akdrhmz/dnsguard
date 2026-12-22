@@ -45,6 +45,11 @@ type dohClient struct {
 
 	mu    sync.Mutex
 	hosts map[string]cachedHost
+
+	// DoT kalıcı TLS bağlantı havuzu (her sorguda yeni el sıkışma yapmamak için)
+	dotMu   sync.Mutex
+	dotConn net.Conn
+	dotAt   time.Time
 }
 
 // upstreamProto: upstream adresinin protokolünü ("dot" veya "doh") döndürür.
@@ -87,7 +92,7 @@ func (c *dohClient) proto() string {
 	return upstreamProto(c.upstream)
 }
 
-// resetHosts: ağ/VPN/Tailscale geçişlerinde eski IP önbelleğini temizler.
+// resetHosts: ağ/VPN/Tailscale geçişlerinde eski IP önbelleğini ve açık DoT bağlantısını temizler.
 func (c *dohClient) resetHosts() {
 	if c == nil {
 		return
@@ -95,6 +100,20 @@ func (c *dohClient) resetHosts() {
 	c.mu.Lock()
 	c.hosts = make(map[string]cachedHost)
 	c.mu.Unlock()
+	c.closeDoTConn()
+}
+
+func (c *dohClient) closeDoTConn() {
+	if c == nil {
+		return
+	}
+	c.dotMu.Lock()
+	if c.dotConn != nil {
+		_ = c.dotConn.Close()
+		c.dotConn = nil
+	}
+	c.dotAt = time.Time{}
+	c.dotMu.Unlock()
 }
 
 func parseBootstrapList(raw string) []string {
@@ -435,12 +454,58 @@ func (c *dohClient) exchange(m *dns.Msg) (*dns.Msg, error) {
 }
 
 // exchangeDoT: RFC 7858 DNS-over-TLS (tls://host[:853]) üzerinden şifreli DNS sorgusu.
-// Sunucu adını aynı döngüsüz bootstrap önbelleğiyle çözer, SNI doğrulamasını korur.
+// Kalıcı bir TLS bağlantısını yeniden kullanır; koptuğunda otomatik olarak 1 kez yeniden bağlanır.
 func (c *dohClient) exchangeDoT(m *dns.Msg) (*dns.Msg, error) {
 	host, port, ok := parseDoTAddr(c.upstream)
 	if !ok {
 		return nil, fmt.Errorf("geçersiz DoT adresi: %s", c.upstream)
 	}
+	q := m.Copy()
+
+	c.dotMu.Lock()
+	defer c.dotMu.Unlock()
+
+	const dotIdleMax = 25 * time.Second
+	for attempt := 0; attempt < 2; attempt++ {
+		reused := false
+		if c.dotConn != nil && time.Since(c.dotAt) > dotIdleMax {
+			_ = c.dotConn.Close()
+			c.dotConn = nil
+		}
+		if c.dotConn != nil {
+			reused = true
+		} else {
+			conn, err := c.dialDoT(host, port)
+			if err != nil {
+				return nil, err
+			}
+			c.dotConn = conn
+		}
+
+		_ = c.dotConn.SetDeadline(time.Now().Add(6 * time.Second))
+		dc := &dns.Conn{Conn: c.dotConn}
+		if err := dc.WriteMsg(q); err == nil {
+			if resp, rerr := dc.ReadMsg(); rerr == nil {
+				c.dotAt = time.Now()
+				return resp, nil
+			} else if !reused {
+				_ = c.dotConn.Close()
+				c.dotConn = nil
+				return nil, fmt.Errorf("DoT okuma: %v", rerr)
+			}
+		} else if !reused {
+			_ = c.dotConn.Close()
+			c.dotConn = nil
+			return nil, fmt.Errorf("DoT yazma: %v", err)
+		}
+		// Yeniden kullanılan bağlantı sunucu tarafından kapatılmış olabilir: temizleyip 1 kez taze bağlan.
+		_ = c.dotConn.Close()
+		c.dotConn = nil
+	}
+	return nil, fmt.Errorf("DoT bağlantısı kurulamadı (%s:%s)", host, port)
+}
+
+func (c *dohClient) dialDoT(host, port string) (net.Conn, error) {
 	ctx, cancel := context.WithTimeout(context.Background(), 8*time.Second)
 	defer cancel()
 
@@ -496,16 +561,5 @@ func (c *dohClient) exchangeDoT(m *dns.Msg) (*dns.Msg, error) {
 		_ = tlsConn.Close()
 		return nil, fmt.Errorf("DoT TLS (%s): %v", host, err)
 	}
-	defer tlsConn.Close()
-
-	dc := &dns.Conn{Conn: tlsConn}
-	q := m.Copy()
-	if err := dc.WriteMsg(q); err != nil {
-		return nil, fmt.Errorf("DoT yazma: %v", err)
-	}
-	resp, err := dc.ReadMsg()
-	if err != nil {
-		return nil, fmt.Errorf("DoT okuma: %v", err)
-	}
-	return resp, nil
+	return tlsConn, nil
 }

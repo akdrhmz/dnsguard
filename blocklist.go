@@ -17,7 +17,7 @@ import (
 type blockList struct {
 	mu      sync.RWMutex
 	path    string
-	rules   []string
+	rules   map[string]struct{}
 	modTime time.Time
 	size    int64
 	lastChk time.Time
@@ -74,9 +74,13 @@ func (b *blockList) reload() {
 	if err != nil {
 		return
 	}
-	rules := parseBlockRules(string(data))
+	rulesList := parseBlockRules(string(data))
+	ruleSet := make(map[string]struct{}, len(rulesList))
+	for _, r := range rulesList {
+		ruleSet[r] = struct{}{}
+	}
 	b.mu.Lock()
-	b.rules = rules
+	b.rules = ruleSet
 	b.modTime = st.ModTime()
 	b.size = st.Size()
 	b.mu.Unlock()
@@ -134,6 +138,7 @@ func looksLikeDomain(s string) bool {
 }
 
 // matches: name bu listede (kendisi ya da alt alan adı olarak) var mı?
+// O(etiket sayısı): büyük listelerde de sabit sürede çalışır.
 func (b *blockList) matches(name string) bool {
 	name = strings.ToLower(strings.TrimSuffix(strings.TrimSpace(name), "."))
 	if name == "" {
@@ -142,12 +147,19 @@ func (b *blockList) matches(name string) bool {
 	b.reloadIfChanged()
 	b.mu.RLock()
 	defer b.mu.RUnlock()
-	for _, r := range b.rules {
-		if name == r || strings.HasSuffix(name, "."+r) {
+	if len(b.rules) == 0 {
+		return false
+	}
+	for cur := name; ; {
+		if _, ok := b.rules[cur]; ok {
 			return true
 		}
+		dot := strings.IndexByte(cur, '.')
+		if dot < 0 || dot+1 >= len(cur) {
+			return false
+		}
+		cur = cur[dot+1:]
 	}
-	return false
 }
 
 // count: yüklü kural sayısı.

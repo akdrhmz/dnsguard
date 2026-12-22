@@ -20,10 +20,11 @@ for f in dnsproxy-tray.desktop dnsproxy-tray.desktop.eski; do
   [ -f "$H/.config/autostart/$f" ] && mv "$H/.config/autostart/$f" "$H/.config/$f.eski"
 done
 
-# nft yönlendirmesi için şifresiz izin (yalnız nft)
+# nft yönlendirmesi için şifresiz izin (yalnız kullanıcıya özel redirect.nft + nft temizleme/listeleme)
+install -d -m 0700 -o "$U" -g "$U" "$H/.config/dnsguard"
 NFT=$(command -v nft)
 cat > /etc/sudoers.d/dnsguard <<EOF
-$U ALL=(root) NOPASSWD: $NFT -f /tmp/dnsguard-redirect.nft, $NFT delete table inet dnsguard, $NFT list table inet dnsguard
+$U ALL=(root) NOPASSWD: $NFT -f $H/.config/dnsguard/redirect.nft, $NFT delete table inet dnsguard, $NFT list table inet dnsguard
 EOF
 chmod 440 /etc/sudoers.d/dnsguard
 visudo -c >/dev/null

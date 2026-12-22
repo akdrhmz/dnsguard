@@ -1,15 +1,23 @@
 package main
 
 import (
+	"bytes"
 	"crypto/ecdsa"
 	"crypto/elliptic"
 	"crypto/rand"
+	"crypto/sha256"
 	"crypto/tls"
 	"crypto/x509"
 	"crypto/x509/pkix"
+	"encoding/hex"
 	"math/big"
 	"net"
+	"net/http"
+	"net/http/httptest"
+	"os"
+	"path/filepath"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -99,39 +107,136 @@ func TestDoTExchange(t *testing.T) {
 	}
 	defer ln.Close()
 
+	var accepts atomic.Int32
 	go func() {
-		conn, err := ln.Accept()
-		if err != nil {
-			return
+		for {
+			conn, err := ln.Accept()
+			if err != nil {
+				return
+			}
+			accepts.Add(1)
+			go func(cn net.Conn) {
+				defer cn.Close()
+				dc := &dns.Conn{Conn: cn}
+				for {
+					req, err := dc.ReadMsg()
+					if err != nil {
+						return
+					}
+					resp := new(dns.Msg)
+					resp.SetReply(req)
+					resp.Answer = append(resp.Answer, &dns.A{
+						Hdr: dns.RR_Header{Name: req.Question[0].Name, Rrtype: dns.TypeA, Class: dns.ClassINET, Ttl: 60},
+						A:   net.IPv4(93, 184, 216, 34),
+					})
+					if err := dc.WriteMsg(resp); err != nil {
+						return
+					}
+				}
+			}(conn)
 		}
-		defer conn.Close()
-		dc := &dns.Conn{Conn: conn}
-		req, err := dc.ReadMsg()
-		if err != nil {
-			return
-		}
-		resp := new(dns.Msg)
-		resp.SetReply(req)
-		resp.Answer = append(resp.Answer, &dns.A{
-			Hdr: dns.RR_Header{Name: req.Question[0].Name, Rrtype: dns.TypeA, Class: dns.ClassINET, Ttl: 60},
-			A:   net.IPv4(93, 184, 216, 34),
-		})
-		_ = dc.WriteMsg(resp)
 	}()
 
 	c := newDoHClient("tls://"+ln.Addr().String(), "")
 	c.tlsConfig = &tls.Config{InsecureSkipVerify: true}
-	q := new(dns.Msg)
-	q.SetQuestion("example.com.", dns.TypeA)
-	resp, err := c.exchange(q)
-	if err != nil {
-		t.Fatalf("DoT exchange: %v", err)
+	defer c.closeDoTConn()
+
+	for i := 0; i < 2; i++ {
+		q := new(dns.Msg)
+		q.SetQuestion("example.com.", dns.TypeA)
+		resp, err := c.exchange(q)
+		if err != nil {
+			t.Fatalf("DoT exchange #%d: %v", i+1, err)
+		}
+		if len(resp.Answer) != 1 {
+			t.Fatalf("beklenen 1 kayıt, gelen %d", len(resp.Answer))
+		}
+		if a, ok := resp.Answer[0].(*dns.A); !ok || a.A.String() != "93.184.216.34" {
+			t.Fatalf("beklenen 93.184.216.34, gelen %v", resp.Answer[0])
+		}
 	}
-	if len(resp.Answer) != 1 {
-		t.Fatalf("beklenen 1 kayıt, gelen %d", len(resp.Answer))
+	if got := accepts.Load(); got != 1 {
+		t.Fatalf("DoT bağlantısı yeniden kullanılmalıydı: 1 el sıkışma beklenirken %d oldu", got)
 	}
-	if a, ok := resp.Answer[0].(*dns.A); !ok || a.A.String() != "93.184.216.34" {
-		t.Fatalf("beklenen 93.184.216.34, gelen %v", resp.Answer[0])
+}
+
+func TestLocalAPIGuardAndConfigPreservesAutoOn(t *testing.T) {
+	t.Setenv("HOME", t.TempDir())
+	app := &App{
+		cfg:    Config{Upstream: "https://1.1.1.1/dns-query", Listen: "127.0.0.1:0", AutoOn: true},
+		doh:    newDoHClient("https://1.1.1.1/dns-query", ""),
+		since:  time.Now(),
+		cache:  newDNSCache(),
+		sf:     newFlightGroup(),
+		top:    newTopCounter(),
+		tstats: newTimeStats(),
+		qlog:   newQueryLog(20),
+	}
+	const tok = "secret-test-token"
+	h := guardLocalAPI(tok, newSettingsMux(app))
+
+	// 1) Tarayıcı Origin başlığı reddedilmeli (403)
+	req := httptest.NewRequest(http.MethodGet, "http://127.0.0.1:5380/api/state", nil)
+	req.Header.Set("Origin", "https://evil.example")
+	req.Header.Set(apiTokenHeader, tok)
+	rec := httptest.NewRecorder()
+	h.ServeHTTP(rec, req)
+	if rec.Code != http.StatusForbidden {
+		t.Fatalf("Origin reddi 403 bekleniyordu, gelen %d", rec.Code)
+	}
+
+	// 2) DNS rebinding Host reddedilmeli (403)
+	req = httptest.NewRequest(http.MethodGet, "http://evil.local:5380/api/state", nil)
+	req.Header.Set(apiTokenHeader, tok)
+	rec = httptest.NewRecorder()
+	h.ServeHTTP(rec, req)
+	if rec.Code != http.StatusForbidden {
+		t.Fatalf("Host reddi 403 bekleniyordu, gelen %d", rec.Code)
+	}
+
+	// 3) Eksik token reddedilmeli (401)
+	req = httptest.NewRequest(http.MethodGet, "http://127.0.0.1:5380/api/state", nil)
+	rec = httptest.NewRecorder()
+	h.ServeHTTP(rec, req)
+	if rec.Code != http.StatusUnauthorized {
+		t.Fatalf("Eksik token 401 bekleniyordu, gelen %d", rec.Code)
+	}
+
+	// 4) Geçerli token ile /api/config auto_on olmadan çağrıldığında AutoOn=true korunmalı
+	body := bytes.NewBufferString(`{"upstream":"https://9.9.9.9/dns-query","listen":"127.0.0.1:0"}`)
+	req = httptest.NewRequest(http.MethodPost, "http://127.0.0.1:5380/api/config", body)
+	req.Header.Set(apiTokenHeader, tok)
+	rec = httptest.NewRecorder()
+	h.ServeHTTP(rec, req)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("geçerli /api/config 200 bekleniyordu, gelen %d: %s", rec.Code, rec.Body.String())
+	}
+	if !app.Config().AutoOn {
+		t.Fatal("AutoOn alanı JSON'da yokken false'a sıfırlandı!")
+	}
+	app.stopServer()
+}
+
+func TestSHA256Verification(t *testing.T) {
+	dir := t.TempDir()
+	p := filepath.Join(dir, "dnsguard-linux-amd64")
+	data := []byte("ornek-ikili-icerik")
+	if err := os.WriteFile(p, data, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	sum := sha256.Sum256(data)
+	hexSum := hex.EncodeToString(sum[:])
+
+	sumsText := hexSum + "  dnsguard-linux-amd64\n" + strings.Repeat("0", 64) + "  dnsguard-windows-amd64.zip\n"
+	got := parseSHA256Sums(sumsText, "dnsguard-linux-amd64")
+	if got != hexSum {
+		t.Fatalf("parseSHA256Sums = %q, beklenen %q", got, hexSum)
+	}
+	if err := verifyFileSHA256(p, got); err != nil {
+		t.Fatalf("geçerli SHA256 hata verdi: %v", err)
+	}
+	if err := verifyFileSHA256(p, strings.Repeat("a", 64)); err == nil {
+		t.Fatal("yanlış SHA256 reddedilmeliydi")
 	}
 }
 

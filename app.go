@@ -15,7 +15,7 @@ import (
 
 // Version — uygulama sürümü (tepsi, panel ve --status çıktısında görünür).
 // const değil: derlemede `-X main.Version=...` ile test sürümü verilebilsin.
-var Version = "0.6.0"
+var Version = "0.6.1"
 
 type KV struct {
 	Name  string `json:"name"`
@@ -49,6 +49,8 @@ type App struct {
 	since   time.Time
 
 	platformChecked time.Time
+	refreshInFlight bool
+	lastRefreshAt   time.Time
 
 	// Geçici duraklatma (filtre atlanır, şifreli filtresiz DNS kullanılır, süre bitince otomatik açılır)
 	pauseUntil time.Time
@@ -733,6 +735,34 @@ func (a *App) networkWatcher() {
 		prev = cur
 		a.RefreshSplitDNS("ağ/VPN değişimi")
 	}
+}
+
+// RuntimeFlags: running/enabled alanlarını kilit altında okur (data race önler).
+func (a *App) RuntimeFlags() (running, enabled bool) {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	return a.running, a.enabled
+}
+
+// TriggerAsyncRefresh: /api/state çağrısını 3 sn DNS/sudo beklemesiyle dondurmadan
+// arka planda en fazla 10 saniyede bir durum yenilemesi başlatır.
+func (a *App) TriggerAsyncRefresh() {
+	a.mu.Lock()
+	if a.refreshInFlight || (!a.lastRefreshAt.IsZero() && time.Since(a.lastRefreshAt) < 10*time.Second) {
+		a.mu.Unlock()
+		return
+	}
+	a.refreshInFlight = true
+	a.mu.Unlock()
+	go func() {
+		defer func() {
+			a.mu.Lock()
+			a.refreshInFlight = false
+			a.lastRefreshAt = time.Now()
+			a.mu.Unlock()
+		}()
+		a.refresh()
+	}()
 }
 
 func (a *App) StateText() string {

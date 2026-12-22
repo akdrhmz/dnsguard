@@ -21,6 +21,23 @@ func redirectPort(listen string) string {
 	return listen[i+1:]
 }
 
+func writeNftFileSafe(path string, content []byte) error {
+	if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
+		return err
+	}
+	// Symlink saldırısını engellemek için O_NOFOLLOW ile aç.
+	f, err := os.OpenFile(path, os.O_CREATE|os.O_WRONLY|os.O_TRUNC|syscall.O_NOFOLLOW, 0o600)
+	if err != nil {
+		return err
+	}
+	_, werr := f.Write(content)
+	cerr := f.Close()
+	if werr != nil {
+		return werr
+	}
+	return cerr
+}
+
 func platformEnable(cfg Config) error {
 	port := redirectPort(cfg.Listen)
 	uid := os.Getuid()
@@ -39,14 +56,26 @@ func platformEnable(cfg Config) error {
 	fmt.Fprintf(&sb, "    tcp dport 53 redirect to :%s\n", port)
 	sb.WriteString("  }\n")
 	sb.WriteString("}\n")
-	if err := os.WriteFile("/tmp/dnsguard-redirect.nft", []byte(sb.String()), 0o600); err != nil {
-		return err
-	}
+	rules := []byte(sb.String())
+
+	// Önce kullanıcıya özel 0700 dizindeki kural dosyasını dene; eski sudoers
+	// kurulumlarında geriye dönük uyumluluk için O_NOFOLLOW korumalı /tmp yedeğine düş.
+	userPath := filepath.Join(configDir(), "redirect.nft")
+	candidates := []string{userPath, "/tmp/dnsguard-redirect.nft"}
 	_ = exec.Command("sudo", "-n", "nft", "delete", "table", "inet", "dnsguard").Run()
-	if out, err := exec.Command("sudo", "-n", "nft", "-f", "/tmp/dnsguard-redirect.nft").CombinedOutput(); err != nil {
-		return fmt.Errorf("nft: %v %s", err, strings.TrimSpace(string(out)))
+	var lastErr error
+	for _, p := range candidates {
+		if err := writeNftFileSafe(p, rules); err != nil {
+			lastErr = err
+			continue
+		}
+		out, err := exec.Command("sudo", "-n", "nft", "-f", p).CombinedOutput()
+		if err == nil {
+			return nil
+		}
+		lastErr = fmt.Errorf("nft: %v %s", err, strings.TrimSpace(string(out)))
 	}
-	return nil
+	return lastErr
 }
 
 func platformDisable(cfg Config) error {

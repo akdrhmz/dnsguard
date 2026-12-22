@@ -5,6 +5,8 @@ package main
 
 import (
 	"archive/zip"
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"fmt"
 	"io"
@@ -167,7 +169,78 @@ func checkUpdate() (latest string, newer bool, err error) {
 	return latest, newer, nil
 }
 
-// selfUpdate: yeni sürümü indirip çalışan ikilinin yerine koyar (Linux'ta atomik rename).
+// parseSHA256Sums: "SHA256SUMS" metninden ilgili dosyanın beklenen 64 haneli hex özetini bulur.
+func parseSHA256Sums(text, targetName string) string {
+	for _, line := range strings.Split(text, "\n") {
+		fields := strings.Fields(strings.TrimSpace(line))
+		if len(fields) < 2 {
+			continue
+		}
+		sum := strings.ToLower(fields[0])
+		name := strings.TrimPrefix(fields[1], "*")
+		if len(sum) == 64 && filepath.Base(name) == targetName {
+			return sum
+		}
+	}
+	return ""
+}
+
+func verifyFileSHA256(path, expectedHex string) error {
+	if expectedHex == "" {
+		return nil
+	}
+	f, err := os.Open(path)
+	if err != nil {
+		return err
+	}
+	defer f.Close()
+	h := sha256.New()
+	if _, err := io.Copy(h, f); err != nil {
+		return err
+	}
+	got := hex.EncodeToString(h.Sum(nil))
+	if !strings.EqualFold(got, expectedHex) {
+		return fmt.Errorf("SHA256 doğrulaması başarısız (beklenen %.12s…, gelen %.12s…)", expectedHex, got)
+	}
+	return nil
+}
+
+func fetchExpectedSHA256(rel *release, tok, asset string) string {
+	var sumURL string
+	for _, a := range rel.Assets {
+		if a.Name == "SHA256SUMS" {
+			sumURL = a.URL
+			break
+		}
+	}
+	if sumURL == "" {
+		return ""
+	}
+	req, err := http.NewRequest(http.MethodGet, sumURL, nil)
+	if err != nil {
+		return ""
+	}
+	req.Header.Set("Accept", "application/octet-stream")
+	if tok != "" {
+		req.Header.Set("Authorization", "Bearer "+tok)
+	}
+	c := &http.Client{Timeout: 20 * time.Second}
+	resp, err := c.Do(req)
+	if err != nil {
+		return ""
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		return ""
+	}
+	body, err := io.ReadAll(io.LimitReader(resp.Body, 64<<10))
+	if err != nil {
+		return ""
+	}
+	return parseSHA256Sums(string(body), asset)
+}
+
+// selfUpdate: yeni sürümü indirip SHA256 doğruladıktan sonra çalışan ikilinin yerine koyar.
 func selfUpdate() (string, error) {
 	rel, tok, err := fetchRelease()
 	if err != nil {
@@ -187,6 +260,7 @@ func selfUpdate() (string, error) {
 	if url == "" {
 		return "", fmt.Errorf("%s: %s varlığı yok", rel.Tag, want)
 	}
+	expectedSHA := fetchExpectedSHA256(rel, tok, want)
 
 	req, err := http.NewRequest(http.MethodGet, url, nil)
 	if err != nil {
@@ -231,6 +305,10 @@ func selfUpdate() (string, error) {
 			_ = os.Remove(zipPath)
 			return "", fmt.Errorf("indirilen dosya çok küçük (%d bayt)", n)
 		}
+		if err := verifyFileSHA256(zipPath, expectedSHA); err != nil {
+			_ = os.Remove(zipPath)
+			return "", err
+		}
 		files, err := installZipUpdate(zipPath, filepath.Dir(exe))
 		_ = os.Remove(zipPath)
 		if err != nil {
@@ -256,6 +334,10 @@ func selfUpdate() (string, error) {
 	if n < 1<<20 {
 		_ = os.Remove(tmp)
 		return "", fmt.Errorf("indirilen dosya çok küçük (%d bayt)", n)
+	}
+	if err := verifyFileSHA256(tmp, expectedSHA); err != nil {
+		_ = os.Remove(tmp)
+		return "", err
 	}
 	if err := os.Rename(tmp, exe); err != nil {
 		// çalışan dosya değiştirilemiyorsa: eski adı kenara al, yenisini koy
