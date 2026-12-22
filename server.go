@@ -293,6 +293,18 @@ func startSettingsServer(app *App) {
 		writeJSON(w, app.ExplainQuery(name, typ))
 	})
 
+	// Hakkında sekmesi: sürüm güncelleme kontrolü.
+	mux.HandleFunc("/api/update/check", func(w http.ResponseWriter, r *http.Request) {
+		latest, newer, err := checkUpdate()
+		writeJSON(w, map[string]any{
+			"ok":      err == nil,
+			"current": Version,
+			"latest":  latest,
+			"newer":   newer,
+			"error":   errString(err),
+		})
+	})
+
 	go func() {
 		if err := http.ListenAndServe("127.0.0.1:5380", mux); err != nil {
 			app.setErr("ayar sunucusu: " + err.Error())

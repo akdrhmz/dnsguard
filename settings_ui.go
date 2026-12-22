@@ -117,7 +117,7 @@ func formatUptime(sec int64) string {
 	return fmt.Sprintf("%d gün %d sa", d, h%24)
 }
 
-func runSettingsWindow() {
+func runSettingsWindow(initialTab string) {
 	if !apiAlive() {
 		fmt.Fprintln(os.Stderr, "dnsguard çalışmıyor: önce uygulamayı başlatın")
 		os.Exit(2)
@@ -719,6 +719,110 @@ func runSettingsWindow() {
 	rowDiag.AddWidget(bDiag.QWidget)
 	ld.AddLayout(rowDiag.QLayout)
 	tabs.AddTab(wDiag, "Tanı && Test")
+
+	// =========================================================================
+	// Sekme 7: Hakkında
+	// =========================================================================
+	wAbout := qt.NewQWidget(nil)
+	la := qt.NewQVBoxLayout(wAbout)
+	la.SetContentsMargins(20, 18, 20, 18)
+	la.SetSpacing(12)
+
+	aboutHero := qt.NewQFrame(wAbout)
+	aboutHero.SetStyleSheet(fmt.Sprintf(
+		"QFrame { background: %s; border: 1px solid %s; border-radius: 12px; }",
+		th.cardAlt, th.border,
+	))
+	heroLay := qt.NewQHBoxLayout(aboutHero.QWidget)
+	heroLay.SetContentsMargins(18, 16, 18, 16)
+	heroLay.SetSpacing(14)
+
+	if hasAppPix {
+		lblAboutLogo := qt.NewQLabel2()
+		lblAboutLogo.SetPixmap(appPix.Scaled3(56, 56, qt.KeepAspectRatio, qt.SmoothTransformation))
+		lblAboutLogo.SetStyleSheet("border: none; background: transparent;")
+		heroLay.AddWidget(lblAboutLogo.QWidget)
+	}
+
+	heroCol := qt.NewQVBoxLayout2()
+	heroCol.SetSpacing(4)
+	lblAboutName := qt.NewQLabel3("dnsguard  v" + Version)
+	lblAboutName.SetStyleSheet(fmt.Sprintf("font-size: 20px; font-weight: 700; color: %s; border: none; background: transparent;", th.text))
+	lblAboutDesc := qt.NewQLabel3("Yerel DoH / DoT DNS proxy ve reklam engelleyici. Sistem DNS ayarlarını bozmadan tüm sorguları şifreli yukarı akış üzerinden filtreler; Tailscale ve yerel ağlar için Split-DNS, yerel izin/kara liste ve geçici duraklatma desteği sunar.")
+	lblAboutDesc.SetWordWrap(true)
+	lblAboutDesc.SetStyleSheet(fmt.Sprintf("font-size: 12px; color: %s; border: none; background: transparent;", th.muted))
+	heroCol.AddWidget(lblAboutName.QWidget)
+	heroCol.AddWidget(lblAboutDesc.QWidget)
+	heroLay.AddLayout(heroCol.QLayout)
+	la.AddWidget(aboutHero.QWidget)
+
+	grpInfo := qt.NewQGroupBox3("Uygulama ve Ortam Bilgileri")
+	formInfo := qt.NewQFormLayout(grpInfo.QWidget)
+	formInfo.SetContentsMargins(14, 16, 14, 14)
+	formInfo.SetSpacing(8)
+	lblInfoVer := qt.NewQLabel3("v" + Version)
+	lblInfoOS := qt.NewQLabel3(fmt.Sprintf("%s / %s", runtime.GOOS, runtime.GOARCH))
+	lblInfoCfg := qt.NewQLabel3(configPath())
+	lblInfoCfg.SetTextInteractionFlags(qt.TextSelectableByMouse)
+	lblInfoRules := qt.NewQLabel3(blocklistPath() + "  ·  " + whitelistPath())
+	lblInfoRules.SetWordWrap(true)
+	lblInfoRules.SetTextInteractionFlags(qt.TextSelectableByMouse)
+	lblInfoRepo := qt.NewQLabel3("https://github.com/akdrhmz/dnsguard")
+	lblInfoRepo.SetTextInteractionFlags(qt.TextSelectableByMouse)
+	formInfo.AddRow3("Sürüm:", lblInfoVer.QWidget)
+	formInfo.AddRow3("Platform:", lblInfoOS.QWidget)
+	formInfo.AddRow3("Yapılandırma:", lblInfoCfg.QWidget)
+	formInfo.AddRow3("Kural dosyaları:", lblInfoRules.QWidget)
+	formInfo.AddRow3("Kaynak kodu:", lblInfoRepo.QWidget)
+	la.AddWidget(grpInfo.QWidget)
+
+	aboutActRow := qt.NewQHBoxLayout2()
+	aboutActRow.SetSpacing(8)
+	bCheckUpd := qt.NewQPushButton3("Güncellemeleri Denetle")
+	bCheckUpd.SetStyleSheet(primaryBtnStyle)
+	bOpenRepo := qt.NewQPushButton3("GitHub Deposunu Aç")
+	bOpenCfgDir := qt.NewQPushButton3("Ayar Klasörünü Aç")
+	aboutActRow.AddWidget(bCheckUpd.QWidget)
+	aboutActRow.AddWidget(bOpenCfgDir.QWidget)
+	aboutActRow.AddWidget(bOpenRepo.QWidget)
+	aboutActRow.AddStretch()
+	la.AddLayout(aboutActRow.QLayout)
+
+	lblUpdStatus := qt.NewQLabel3("")
+	lblUpdStatus.SetWordWrap(true)
+	lblUpdStatus.SetStyleSheet(fmt.Sprintf("font-size: 12px; color: %s;", th.muted))
+	la.AddWidget(lblUpdStatus.QWidget)
+
+	bCheckUpd.OnClicked(func() {
+		lblUpdStatus.SetText("GitHub Releases denetleniyor…")
+		lblUpdStatus.SetStyleSheet(fmt.Sprintf("font-size: 12px; color: %s;", th.accent))
+		r, err := apiGet("/api/update/check")
+		if err != nil || !boolFromAny(r["ok"]) {
+			msg := mapStr(r, "error")
+			if err != nil {
+				msg = err.Error()
+			}
+			lblUpdStatus.SetText("Denetlenemedi: " + msg)
+			lblUpdStatus.SetStyleSheet(fmt.Sprintf("font-size: 12px; color: %s;", th.red))
+			return
+		}
+		if boolFromAny(r["newer"]) {
+			lblUpdStatus.SetText(fmt.Sprintf("Yeni sürüm hazır: %s (kurulu: v%s) — güncellemek için: dnsguard --update", mapStr(r, "latest"), mapStr(r, "current")))
+			lblUpdStatus.SetStyleSheet(fmt.Sprintf("font-size: 12px; font-weight: 600; color: %s;", th.amber))
+		} else {
+			lblUpdStatus.SetText(fmt.Sprintf("✓ Güncel sürüm kullanıyorsunuz (v%s).", mapStr(r, "current")))
+			lblUpdStatus.SetStyleSheet(fmt.Sprintf("font-size: 12px; font-weight: 600; color: %s;", th.green))
+		}
+	})
+	bOpenCfgDir.OnClicked(func() {
+		openBrowser(configDir())
+	})
+	bOpenRepo.OnClicked(func() {
+		openBrowser("https://github.com/akdrhmz/dnsguard")
+	})
+
+	la.AddStretch()
+	tabs.AddTab(wAbout, "Hakkında")
 
 	// ---------- Alt Çubuk ----------
 	bbar := qt.NewQHBoxLayout2()
@@ -1390,6 +1494,21 @@ func runSettingsWindow() {
 	refresh()
 	loadWlt()
 	loadBlk()
+
+	switch strings.ToLower(strings.TrimSpace(initialTab)) {
+	case "settings", "ayarlar":
+		tabs.SetCurrentIndex(1)
+	case "log", "sorgular":
+		tabs.SetCurrentIndex(2)
+	case "whitelist", "izin":
+		tabs.SetCurrentIndex(3)
+	case "blocklist", "kara":
+		tabs.SetCurrentIndex(4)
+	case "diag", "tani":
+		tabs.SetCurrentIndex(5)
+	case "about", "hakkinda":
+		tabs.SetCurrentIndex(6)
+	}
 
 	t := qt.NewQTimer()
 	t.OnTimeout(func() {

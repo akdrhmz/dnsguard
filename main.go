@@ -178,9 +178,17 @@ func main() {
 	case "--resume":
 		runResume()
 	case "--settings", "--panel":
-		runSettings()
+		runSettings("")
+	case "--about":
+		runSettings("about")
 	case "--settings-ui":
-		runSettingsWindow()
+		tab := ""
+		for _, a := range os.Args[2:] {
+			if strings.HasPrefix(a, "--tab=") {
+				tab = strings.TrimPrefix(a, "--tab=")
+			}
+		}
+		runSettingsWindow(tab)
 	case "--query":
 		runQuery(os.Args[2:])
 	case "--daemon", "--serve":
@@ -327,7 +335,7 @@ func runResume() {
 	fmt.Println("devam ediyor —", mapStr(st, "status"))
 }
 
-func runSettings() {
+func runSettings(initialTab string) {
 	if !apiAlive() {
 		_ = startDaemon()
 		if !waitAPI(10 * time.Second) {
@@ -335,17 +343,21 @@ func runSettings() {
 			return
 		}
 	}
-	spawnSettingsUI()
+	spawnSettingsUI(initialTab)
 }
 
-// spawnSettingsUI: native ayar penceresini (Linux Qt / Windows Win32) ayrı süreçte açar.
-func spawnSettingsUI() {
+// spawnSettingsUI: native ayar penceresini (Qt6) ayrı süreçte açar.
+func spawnSettingsUI(initialTab string) {
 	exe, err := os.Executable()
 	if err != nil {
 		fmt.Println("ayar penceresi açılamadı:", err)
 		return
 	}
-	cmd := command(exe, "--settings-ui")
+	args := []string{"--settings-ui"}
+	if initialTab != "" {
+		args = append(args, "--tab="+initialTab)
+	}
+	cmd := command(exe, args...)
 	detach(cmd)
 	if err := cmd.Start(); err != nil {
 		fmt.Println("ayar penceresi açılamadı:", err)
@@ -664,7 +676,7 @@ func runTray() {
 					openBrowser(p)
 				}
 			case <-miSettings.ClickedCh:
-				spawnSettingsUI()
+				spawnSettingsUI("")
 			case <-miDiag.ClickedCh:
 				go func() {
 					miSt.SetTitle("Durum: tanı alınıyor…")
@@ -674,7 +686,7 @@ func runTray() {
 					refreshTray(app)
 				}()
 			case <-miAbout.ClickedCh:
-				openBrowser("https://github.com/akdrhmz/dnsguard")
+				spawnSettingsUI("about")
 			case <-miUpd.ClickedCh:
 				go func() {
 					miSt.SetTitle("Durum: güncelleniyor…")
