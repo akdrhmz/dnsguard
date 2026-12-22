@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"net/url"
 	"os"
+	"runtime"
 	"strings"
 
 	qt "github.com/mappu/miqt/qt6"
@@ -128,6 +129,11 @@ func runSettingsWindow() {
 	qt.QGuiApplication_SetApplicationDisplayName("dnsguard")
 	qt.QGuiApplication_SetDesktopFileName("dnsguard")
 	qt.QApplication_SetStyleWithStyle("Fusion")
+	if runtime.GOOS == "windows" {
+		uiFont := qt.NewQFont2("Segoe UI")
+		uiFont.SetPointSizeF(9.5)
+		qt.QApplication_SetFont(uiFont)
+	}
 
 	appPix := qt.NewQPixmap()
 	hasAppPix := appPix.LoadFromDataWithData(iconPNG(colGreen, 128))
@@ -145,10 +151,18 @@ func runSettingsWindow() {
 	dlg.Resize(940, 660)
 
 	dark := qt.QGuiApplication_Palette().Window().Color().Lightness() < 128
+	if prefDark, ok := platformPreferDark(); ok {
+		dark = prefDark
+	}
 	th := getTheme(dark)
 	dlg.SetStyleSheet(uiStyleSheet(th))
 
-	mono := qt.NewQFont2("monospace")
+	monoName := "monospace"
+	if runtime.GOOS == "windows" {
+		monoName = "Consolas"
+	}
+	mono := qt.NewQFont2(monoName)
+	mono.SetStyleHint(qt.QFont__Monospace)
 	primaryBtnStyle := fmt.Sprintf(
 		"QPushButton { background: %s; color: #ffffff; border: 1px solid %s; border-radius: 8px; padding: 7px 16px; font-weight: 600; }"+
 			"QPushButton:hover { background: %s; border-color: %s; }"+
@@ -321,7 +335,11 @@ func runSettingsWindow() {
 	eLocalDomains.SetText(mapStr(cfgInit, "local_domains"))
 
 	eListen := qt.NewQLineEdit(nil)
-	eListen.SetPlaceholderText("127.0.0.1:5399")
+	if curOS == "windows" {
+		eListen.SetPlaceholderText("127.0.0.1:53")
+	} else {
+		eListen.SetPlaceholderText("127.0.0.1:5399")
+	}
 	eListen.SetText(mapStr(cfgInit, "listen"))
 
 	ePanel := qt.NewQLineEdit(nil)
@@ -341,23 +359,42 @@ func runSettingsWindow() {
 	layNet.SetSpacing(9)
 
 	cbAdapter := qt.NewQComboBox(nil)
-	cbAdapter.AddItem("(otomatik: ilk etkin adaptör)")
-	adResp, _ := apiGet("/api/adapters")
-	if arr, ok := adResp["adapters"].([]any); ok {
-		for _, a := range arr {
-			if s, ok := a.(string); ok && s != "" {
-				cbAdapter.AddItem(s)
+	reloadAdapters := func(keep string) {
+		cbAdapter.Clear()
+		cbAdapter.AddItem("(otomatik: ilk etkin fiziksel adaptör)")
+		adResp, _ := apiGet("/api/adapters")
+		if arr, ok := adResp["adapters"].([]any); ok {
+			for _, a := range arr {
+				if s, ok := a.(string); ok && s != "" {
+					cbAdapter.AddItem(s)
+				}
 			}
 		}
+		if keep != "" {
+			cbAdapter.SetCurrentText(keep)
+		}
 	}
-	if cur := mapStr(cfgInit, "adapter"); cur != "" {
-		cbAdapter.SetCurrentText(cur)
-	}
+	reloadAdapters(mapStr(cfgInit, "adapter"))
 	if curOS == "windows" {
 		rowAd := qt.NewQHBoxLayout2()
+		rowAd.SetSpacing(8)
 		rowAd.AddWidget(qt.NewQLabel3("Ağ adaptörü:").QWidget)
 		rowAd.AddWidget(cbAdapter.QWidget)
+		bReloadAd := qt.NewQPushButton3("Yenile")
+		bReloadAd.OnClicked(func() {
+			cur := ""
+			if cbAdapter.CurrentIndex() > 0 {
+				cur = cbAdapter.CurrentText()
+			}
+			reloadAdapters(cur)
+		})
+		rowAd.AddWidget(bReloadAd.QWidget)
 		layNet.AddLayout(rowAd.QLayout)
+
+		lblWinNote := qt.NewQLabel3("Windows: seçilen etkin adaptörün IPv4/IPv6 DNS'i otomatik 127.0.0.1 / ::1 yapılır; Tailscale/WSL/VMware gibi sanal adaptörler otomatik atlanır ve yerel iç alan adları önceki DHCP DNS'ine yönlendirilir.")
+		lblWinNote.SetWordWrap(true)
+		lblWinNote.SetStyleSheet(fmt.Sprintf("font-size: 12px; color: %s;", th.muted))
+		layNet.AddWidget(lblWinNote.QWidget)
 	} else {
 		lblLinNote := qt.NewQLabel3("Linux: nftables tüm arayüzlerdeki IPv4 ve IPv6 DNS trafiğini otomatik yönlendirir; bootstrap ve split-DNS paketleri döngü olmadan muaf tutulur.")
 		lblLinNote.SetWordWrap(true)
@@ -930,6 +967,7 @@ func runSettingsWindow() {
 	t.Start(3000)
 
 	dlg.Show()
+	platformApplyWindowTheme(dlg.WinId(), dark)
 	dlg.Raise()
 	dlg.ActivateWindow()
 	qt.QApplication_Exec()

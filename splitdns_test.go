@@ -90,3 +90,19 @@ func TestCacheClearAndSize(t *testing.T) {
 		t.Fatalf("clear sonrası size = %d, want 0", c.size())
 	}
 }
+
+func TestIsUsableLocalDNSAndResolvConf(t *testing.T) {
+	if got := isUsableLocalDNS("127.0.0.53"); got != "" {
+		t.Errorf("loopback reddedilmeli: got %q", got)
+	}
+	if got := isUsableLocalDNS("100.100.100.100"); got != "" {
+		t.Errorf("tailscale reddedilmeli: got %q", got)
+	}
+	if got := isUsableLocalDNS("192.168.1.1"); got != "192.168.1.1:53" {
+		t.Errorf("got %q, want 192.168.1.1:53", got)
+	}
+	resolv := "# stub\nnameserver 127.0.0.53\nnameserver 100.100.100.100\nnameserver 192.168.1.1\n"
+	if got := parseResolvConfLocalDNS(resolv); got != "192.168.1.1:53" {
+		t.Errorf("parseResolvConfLocalDNS = %q, want 192.168.1.1:53", got)
+	}
+}

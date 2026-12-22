@@ -1,6 +1,10 @@
 package main
 
-import "testing"
+import (
+	"os"
+	"path/filepath"
+	"testing"
+)
 
 func TestIsNewerVersion(t *testing.T) {
 	cases := []struct {
@@ -25,6 +29,31 @@ func TestIsNewerVersion(t *testing.T) {
 	for _, tc := range cases {
 		if got := isNewerVersion(tc.candidate, tc.current); got != tc.want {
 			t.Errorf("isNewerVersion(%q, %q) = %v, want %v", tc.candidate, tc.current, got, tc.want)
+		}
+	}
+}
+
+func TestCleanupOldUpdateFilesIn(t *testing.T) {
+	dir := t.TempDir()
+	platDir := filepath.Join(dir, "platforms")
+	if err := os.MkdirAll(platDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	keep := filepath.Join(dir, "dnsguard.exe")
+	old1 := filepath.Join(dir, "Qt6Core.dll.eski")
+	old2 := filepath.Join(platDir, "qwindows.dll.eski")
+	for _, p := range []string{keep, old1, old2} {
+		if err := os.WriteFile(p, []byte("x"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	cleanupOldUpdateFilesIn(dir)
+	if _, err := os.Stat(keep); err != nil {
+		t.Errorf("dnsguard.exe silinmemeliydi: %v", err)
+	}
+	for _, p := range []string{old1, old2} {
+		if _, err := os.Stat(p); !os.IsNotExist(err) {
+			t.Errorf("%s silinmeliydi", p)
 		}
 	}
 }

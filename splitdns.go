@@ -89,18 +89,52 @@ func isLocalDomain(qname, customLocal string) bool {
 	return false
 }
 
+// isUsableLocalDNS: yerel/kurumsal Split-DNS hedefi olarak kullanılabilir IP mi?
+// Loopback (127.0.0.0/8, ::1), Tailscale MagicDNS (100.100.100.100) ve geçersiz IP'ler reddedilir.
+func isUsableLocalDNS(raw string) string {
+	s := strings.TrimSpace(raw)
+	if s == "" {
+		return ""
+	}
+	host, port, err := net.SplitHostPort(s)
+	if err != nil {
+		host, port = s, "53"
+	}
+	ip := net.ParseIP(host)
+	if ip == nil || ip.IsLoopback() || ip.IsUnspecified() || ip.IsMulticast() {
+		return ""
+	}
+	if ip.String() == "100.100.100.100" {
+		return ""
+	}
+	return net.JoinHostPort(ip.String(), port)
+}
+
+// parseResolvConfLocalDNS: resolv.conf içeriğinden ilk geçerli yerel DNS adresini çıkarır.
+func parseResolvConfLocalDNS(content string) string {
+	for _, line := range strings.Split(content, "\n") {
+		line = strings.TrimSpace(line)
+		if line == "" || strings.HasPrefix(line, "#") || strings.HasPrefix(line, ";") {
+			continue
+		}
+		fields := strings.Fields(line)
+		if len(fields) >= 2 && strings.EqualFold(fields[0], "nameserver") {
+			if addr := isUsableLocalDNS(fields[1]); addr != "" {
+				return addr
+			}
+		}
+	}
+	return ""
+}
+
 // firstBootstrapUDP: bootstrap listesindeki ilk düz DNS (IP[:port]) adresini döndürür.
 func firstBootstrapUDP(bootstrap string) string {
 	for _, entry := range parseBootstrapList(bootstrap) {
 		if strings.HasPrefix(entry, "https://") || strings.HasPrefix(entry, "http://") {
 			continue
 		}
-		host, port, err := net.SplitHostPort(entry)
-		if err != nil {
-			host, port = entry, "53"
-		}
-		if net.ParseIP(host) != nil {
-			return net.JoinHostPort(host, port)
+		if addr := isUsableLocalDNS(entry); addr != "" {
+			return addr
 		}
 	}
 	return ""
@@ -150,9 +184,12 @@ func (a *App) trySplitDNS(r *dns.Msg, q dns.Question) (*dns.Msg, string) {
 		return nil, ""
 	}
 
-	// 2) Yerel / kurumsal iç alan adları → yerel bootstrap DNS (örn. 192.168.1.1:53)
+	// 2) Yerel / kurumsal iç alan adları → yerel bootstrap DNS (yoksa otomatik algılanan yerel DNS)
 	if isLocalDomain(q.Name, cfg.LocalDomains) {
 		target := firstBootstrapUDP(cfg.Bootstrap)
+		if target == "" {
+			target = platformDetectedLocalDNS(cfg)
+		}
 		if target == "" {
 			return nil, ""
 		}

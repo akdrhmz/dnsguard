@@ -7,7 +7,7 @@ Linux'ta **nftables yönlendirmesi** kullanır: kullanıcı süreçlerinin 53/ud
 yerel DoH proxy'ye çevrilir, internet ayarlarına dokunulmaz. Windows'ta adaptör DNS'i
 127.0.0.1 (ve IPv6 için ::1) yapılır.
 
-Sürüm: **0.5.1**
+Sürüm: **0.5.2**
 
 ## Hakkında
 

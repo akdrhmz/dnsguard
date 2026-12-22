@@ -7,8 +7,16 @@ import (
 	"net"
 	"os"
 	"os/exec"
+	"path/filepath"
 	"strings"
+	"sync"
 	"syscall"
+	"unsafe"
+)
+
+var (
+	winLocalDNSMu sync.Mutex
+	winLocalDNS   string
 )
 
 // platformIcon: Windows tepsi simgesi LoadImage(IMAGE_ICON) ile okunur ve .ico
@@ -19,6 +27,48 @@ func platformIcon(pngData []byte) []byte {
 
 // platformEnsureDesktopIcon: Windows pencere simgesi doğrudan Qt QIcon ve .exe kaynağından alınır.
 func platformEnsureDesktopIcon() {}
+
+// platformPreferDark: Windows 10/11 sistem teması (AppsUseLightTheme=0 → karanlık).
+func platformPreferDark() (dark bool, ok bool) {
+	var h syscall.Handle
+	path, err := syscall.UTF16PtrFromString(`Software\Microsoft\Windows\CurrentVersion\Themes\Personalize`)
+	if err != nil {
+		return false, false
+	}
+	if err := syscall.RegOpenKeyEx(syscall.HKEY_CURRENT_USER, path, 0, syscall.KEY_READ, &h); err != nil {
+		return false, false
+	}
+	defer syscall.RegCloseKey(h)
+	valName, err := syscall.UTF16PtrFromString("AppsUseLightTheme")
+	if err != nil {
+		return false, false
+	}
+	var typ, val uint32
+	size := uint32(4)
+	if err := syscall.RegQueryValueEx(h, valName, nil, &typ, (*byte)(unsafe.Pointer(&val)), &size); err != nil {
+		return false, false
+	}
+	return val == 0, true
+}
+
+// platformApplyWindowTheme: Windows 10/11 karanlık temasında pencere başlık çubuğunu da karanlık yapar.
+func platformApplyWindowTheme(winID uintptr, dark bool) {
+	if winID == 0 {
+		return
+	}
+	dwm := syscall.NewLazyDLL("dwmapi.dll")
+	proc := dwm.NewProc("DwmSetWindowAttribute")
+	if proc.Find() != nil {
+		return
+	}
+	var v uint32
+	if dark {
+		v = 1
+	}
+	// DWMWA_USE_IMMERSIVE_DARK_MODE: Win11/20H1+ = 20, eski Win10 = 19
+	_, _, _ = proc.Call(winID, 20, uintptr(unsafe.Pointer(&v)), 4)
+	_, _, _ = proc.Call(winID, 19, uintptr(unsafe.Pointer(&v)), 4)
+}
 
 const psSelAdapter = `$a = $null
 if ($env:DNSGUARD_ADAPTER) { $a = Get-NetAdapter -Name $env:DNSGUARD_ADAPTER -ErrorAction SilentlyContinue }
@@ -69,7 +119,57 @@ func hiddenCmd(name string, args ...string) *exec.Cmd {
 	return c
 }
 
+const psGetCurDNS = `$ErrorActionPreference='SilentlyContinue'
+` + psSelAdapter + `
+(Get-DnsClientServerAddress -InterfaceIndex $a.ifIndex -AddressFamily IPv4).ServerAddresses | ForEach-Object { $_ }`
+
+func lastLocalDNSPath() string {
+	return filepath.Join(configDir(), "last-local-dns.txt")
+}
+
+// captureWinLocalDNS: adaptör DNS'i 127.0.0.1 yapılmadan önce DHCP/statik yerel DNS'i kaydeder.
+func captureWinLocalDNS(adapter string) string {
+	cmd := hiddenCmd("powershell", "-NoProfile", "-Command", psGetCurDNS)
+	cmd.Env = append(os.Environ(), "DNSGUARD_ADAPTER="+adapter)
+	out, err := cmd.CombinedOutput()
+	if err != nil {
+		return ""
+	}
+	for _, l := range strings.Split(string(out), "\n") {
+		if addr := isUsableLocalDNS(l); addr != "" {
+			winLocalDNSMu.Lock()
+			winLocalDNS = addr
+			winLocalDNSMu.Unlock()
+			_ = os.MkdirAll(configDir(), 0o755)
+			_ = os.WriteFile(lastLocalDNSPath(), []byte(addr), 0o644)
+			return addr
+		}
+	}
+	return ""
+}
+
+// platformDetectedLocalDNS: Bootstrap boşsa yakalanan son DHCP/yerel DNS sunucusunu döndürür.
+func platformDetectedLocalDNS(cfg Config) string {
+	winLocalDNSMu.Lock()
+	cur := winLocalDNS
+	winLocalDNSMu.Unlock()
+	if cur != "" {
+		return cur
+	}
+	if b, err := os.ReadFile(lastLocalDNSPath()); err == nil {
+		if addr := isUsableLocalDNS(string(b)); addr != "" {
+			winLocalDNSMu.Lock()
+			winLocalDNS = addr
+			winLocalDNSMu.Unlock()
+			return addr
+		}
+	}
+	return captureWinLocalDNS(cfg.Adapter)
+}
+
 func platformEnable(cfg Config) error {
+	// 127.0.0.1'e geçmeden önce mevcut yerel/kurumsal DHCP DNS'i sakla (Split-DNS için).
+	captureWinLocalDNS(cfg.Adapter)
 	ip := cfg.Listen
 	if i := strings.LastIndex(ip, ":"); i >= 0 {
 		ip = ip[:i]
@@ -136,10 +236,15 @@ func lanFirewall(on bool, allow string) {
 	}
 }
 
-// listAdapters: Up durumdaki ağ adaptörlerinin adları (ayar penceresindeki liste için).
+// listAdapters: Up durumdaki ağ adaptörlerinin adları; fiziksel ve varsayılan ağ geçidine
+// sahip adaptörler üstte, sanal/VPN adaptörleri (Tailscale, WSL, VMware vb.) altta listelenir.
 func listAdapters() []string {
-	out, err := hiddenCmd("powershell", "-NoProfile", "-Command",
-		`Get-NetAdapter | Where-Object { $_.Status -eq 'Up' } | Sort-Object ifIndex | ForEach-Object { $_.Name }`).CombinedOutput()
+	script := `$virt = 'Tailscale|WireGuard|Wintun|Loopback|VirtualBox|VMware|Hyper-V|WSL|ZeroTier|TAP-Windows'
+$all = @(Get-NetAdapter | Where-Object { $_.Status -eq 'Up' } | Sort-Object ifIndex)
+$phys = @($all | Where-Object { $_.InterfaceDescription -notmatch $virt })
+$rest = @($all | Where-Object { $_.InterfaceDescription -match $virt })
+foreach ($a in ($phys + $rest)) { $a.Name }`
+	out, err := hiddenCmd("powershell", "-NoProfile", "-Command", script).CombinedOutput()
 	if err != nil {
 		return nil
 	}
@@ -165,7 +270,8 @@ func platformSetAutostart(on bool) error {
 	if err != nil {
 		exe = "dnsguard.exe"
 	}
-	if out, err := hiddenCmd("schtasks", "/Create", "/TN", "dnsguard", "/TR", exe, "/SC", "ONLOGON", "/RL", "HIGHEST", "/F").CombinedOutput(); err != nil {
+	quoted := `"` + exe + `"`
+	if out, err := hiddenCmd("schtasks", "/Create", "/TN", "dnsguard", "/TR", quoted, "/SC", "ONLOGON", "/RL", "HIGHEST", "/F").CombinedOutput(); err != nil {
 		return fmt.Errorf("schtasks: %v %s", err, strings.TrimSpace(string(out)))
 	}
 	return nil
@@ -178,10 +284,17 @@ func psSingleQuote(s string) string {
 func notify(title, msg string) {
 	t := strings.ReplaceAll(psSingleQuote(title), "'", "''")
 	m := strings.ReplaceAll(psSingleQuote(msg), "'", "''")
-	script := fmt.Sprintf(`[reflection.assembly]::LoadWithPartialName('System.Windows.Forms') | Out-Null; `+
-		`$n=New-Object System.Windows.Forms.NotifyIcon; $n.Icon=[System.Drawing.SystemIcons]::Information; `+
-		`$n.Visible=$true; $n.ShowBalloonTip(4000,'%s','%s',0)`, t, m)
-	_ = hiddenCmd("powershell", "-NoProfile", "-Command", script).Run()
+	exe, _ := os.Executable()
+	e := strings.ReplaceAll(psSingleQuote(exe), "'", "''")
+	// Gömülü kalkan simgesini kullan ve gösterim bitince NotifyIcon'u temizle (hayalet simge kalmasın).
+	script := fmt.Sprintf(`Add-Type -AssemblyName System.Windows.Forms,System.Drawing; `+
+		`$n=New-Object System.Windows.Forms.NotifyIcon; `+
+		`try { $n.Icon=[System.Drawing.Icon]::ExtractAssociatedIcon('%s') } catch { $n.Icon=[System.Drawing.SystemIcons]::Information }; `+
+		`$n.Visible=$true; $n.ShowBalloonTip(4000,'%s','%s',[System.Windows.Forms.ToolTipIcon]::None); `+
+		`Start-Sleep -Milliseconds 4500; $n.Visible=$false; $n.Dispose()`, e, t, m)
+	go func() {
+		_ = hiddenCmd("powershell", "-NoProfile", "-Command", script).Run()
+	}()
 }
 
 func openBrowser(url string) {

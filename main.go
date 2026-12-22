@@ -438,6 +438,7 @@ func refreshTray(app *App) {
 }
 
 func runTray() {
+	cleanupOldUpdateFiles()
 	platformEnsureDesktopIcon()
 	systray.Run(func() {
 		app := NewApp()
@@ -463,7 +464,7 @@ func runTray() {
 		miUpd := systray.AddMenuItem("Güncelle", "Yeni sürümü indir ve kur")
 		miUpd.Hide()
 		systray.AddSeparator()
-		miQuit := systray.AddMenuItem("Çıkış (engelleme açık kalır)", "Uygulamayı kapat")
+		miQuit := systray.AddMenuItem("Çıkış (korumayı kapatıp çık)", "DNS yönlendirmesini kapatıp uygulamadan çık")
 
 		go app.watchdog()
 
@@ -578,6 +579,11 @@ func runTray() {
 					refreshTray(app)
 				}()
 			case <-miQuit.ClickedCh:
+				// Proxy bu süreçte çalıştığı için çıkmadan önce DNS yönlendirmesini
+				// temizle (aksi halde Windows/Linux bağlantısız kalır).
+				if app.IsOn() {
+					_ = app.Disable()
+				}
 				systray.Quit()
 				return
 			}

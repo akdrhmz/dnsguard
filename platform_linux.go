@@ -210,6 +210,25 @@ func listAdapters() []string { return nil }
 // lanFirewall: Linux'ta güvenlik duvarı kuralı kullanıcıya bırakılır (README'de örnek).
 func lanFirewall(on bool, allow string) {}
 
+// platformDetectedLocalDNS: Bootstrap boşsa /run/systemd/resolve/resolv.conf veya
+// /etc/resolv.conf içindeki ilk loopback-olmayan IPv4/IPv6 DNS sunucusunu döndürür.
+func platformDetectedLocalDNS(_ Config) string {
+	for _, p := range []string{"/run/systemd/resolve/resolv.conf", "/etc/resolv.conf"} {
+		b, err := os.ReadFile(p)
+		if err != nil {
+			continue
+		}
+		if addr := parseResolvConfLocalDNS(string(b)); addr != "" {
+			return addr
+		}
+	}
+	return ""
+}
+
+// platformPreferDark / platformApplyWindowTheme: Linux'ta Qt6 sistem paletini doğrudan kullanır.
+func platformPreferDark() (bool, bool)            { return false, false }
+func platformApplyWindowTheme(_ uintptr, _ bool)  {}
+
 // platformHandoverRestart: güncelleme sonrası devri systemd kullanıcı servisine bırak.
 func platformHandoverRestart() bool {
 	if os.Getenv("INVOCATION_ID") == "" {

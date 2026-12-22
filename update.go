@@ -341,6 +341,34 @@ func installZipUpdate(zipPath, dir string) (int, error) {
 	return count, err
 }
 
+// cleanupOldUpdateFilesIn: güncelleme sonrası Windows/Linux'ta kalan "*.eski" artıklarını temizler.
+func cleanupOldUpdateFilesIn(dir string) {
+	if dir == "" {
+		return
+	}
+	for _, sub := range []string{"", "platforms", "styles"} {
+		target := dir
+		if sub != "" {
+			target = filepath.Join(dir, sub)
+		}
+		entries, err := os.ReadDir(target)
+		if err != nil {
+			continue
+		}
+		for _, e := range entries {
+			if !e.IsDir() && strings.HasSuffix(e.Name(), ".eski") {
+				_ = os.Remove(filepath.Join(target, e.Name()))
+			}
+		}
+	}
+}
+
+func cleanupOldUpdateFiles() {
+	if exe, err := os.Executable(); err == nil {
+		cleanupOldUpdateFilesIn(filepath.Dir(exe))
+	}
+}
+
 // restartAfterUpdate: güncelleme sonrası yeni ikiliyi devreye alır.
 //   - Windows: Görev Zamanlayıcı görevi yeniden başlatılır (yeni süreç görev altında
 //     açılır; görev çocuk süreçleri kendi kapanınca sonlanır, bu yüzden bu yol şart).
