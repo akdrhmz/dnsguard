@@ -29,6 +29,18 @@ type dnsCache struct {
 
 func newDNSCache() *dnsCache { return &dnsCache{m: make(map[string]cacheEntry)} }
 
+func (c *dnsCache) clear() {
+	c.mu.Lock()
+	c.m = make(map[string]cacheEntry)
+	c.mu.Unlock()
+}
+
+func (c *dnsCache) size() int {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return len(c.m)
+}
+
 func cacheKey(q dns.Question) string {
 	return strings.ToLower(q.Name) + "|" + dns.TypeToString[q.Qtype] + "|" + dns.ClassToString[q.Qclass]
 }

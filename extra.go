@@ -55,7 +55,30 @@ func (a *App) SaveBlocklist(text string) error {
 	if a.blk != nil {
 		a.blk.forceReload()
 	}
+	a.ClearCache()
 	return nil
+}
+
+// AddBlockRule: tek bir alan adını kural.txt'ye ekler (zaten varsa tekrarlamaz).
+func (a *App) AddBlockRule(raw string) (int, error) {
+	parsed := parseBlockRules(raw)
+	if len(parsed) == 0 {
+		return a.BlocklistCount(), fmt.Errorf("geçerli bir alan adı girin")
+	}
+	domain := parsed[0]
+	cur := a.BlocklistText()
+	for _, existing := range parseBlockRules(cur) {
+		if existing == domain {
+			return a.BlocklistCount(), nil
+		}
+	}
+	if cur != "" && !strings.HasSuffix(cur, "\n") {
+		cur += "\n"
+	}
+	if err := a.SaveBlocklist(cur + domain + "\n"); err != nil {
+		return a.BlocklistCount(), err
+	}
+	return a.BlocklistCount(), nil
 }
 
 // ---- --query tanısı ----
@@ -103,6 +126,24 @@ func (a *App) ExplainQuery(name, typ string) ExplainQueryResult {
 	m.SetQuestion(dns.Fqdn(name), qtype)
 	m.RecursionDesired = true
 	start := time.Now()
+	if splitResp, splitSrc := a.trySplitDNS(m, m.Question[0]); splitResp != nil {
+		res.Ms = time.Since(start).Milliseconds()
+		res.Source = splitSrc
+		res.Rcode = dns.RcodeToString[splitResp.Rcode]
+		for _, rr := range splitResp.Answer {
+			switch v := rr.(type) {
+			case *dns.A:
+				res.Addresses = append(res.Addresses, v.A.String())
+			case *dns.AAAA:
+				res.Addresses = append(res.Addresses, v.AAAA.String())
+			case *dns.CNAME:
+				res.Addresses = append(res.Addresses, fmt.Sprintf("CNAME %s", v.Target))
+			default:
+				res.Addresses = append(res.Addresses, rr.String())
+			}
+		}
+		return res
+	}
 	resp, err := a.doh.exchange(m)
 	res.Ms = time.Since(start).Milliseconds()
 	if err != nil {

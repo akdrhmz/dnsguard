@@ -4,6 +4,7 @@ package main
 
 import (
 	"fmt"
+	"net"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -21,16 +22,23 @@ func redirectPort(listen string) string {
 
 func platformEnable(cfg Config) error {
 	port := redirectPort(cfg.Listen)
-	rule := fmt.Sprintf(`table inet dnsguard {
-  chain out {
-    type nat hook output priority -100; policy accept;
-    meta skuid 0 return
-    udp dport 53 redirect to :%s
-    tcp dport 53 redirect to :%s
-  }
-}
-`, port, port)
-	if err := os.WriteFile("/tmp/dnsguard-redirect.nft", []byte(rule), 0o600); err != nil {
+	uid := os.Getuid()
+	var sb strings.Builder
+	sb.WriteString("table inet dnsguard {\n")
+	sb.WriteString("  chain out {\n")
+	sb.WriteString("    type nat hook output priority -100; policy accept;\n")
+	sb.WriteString("    meta skuid 0 return\n")
+	if uid != 0 {
+		// dnsguard kullanıcı UID'si ile çalışır: kendi bootstrap ve split-DNS
+		// sorguları DSCP CS1 (0x20) ile işaretlenir; yalnız bunlar muaf tutulur.
+		fmt.Fprintf(&sb, "    meta skuid %d ip dscp cs1 return\n", uid)
+		fmt.Fprintf(&sb, "    meta skuid %d ip6 dscp cs1 return\n", uid)
+	}
+	fmt.Fprintf(&sb, "    udp dport 53 redirect to :%s\n", port)
+	fmt.Fprintf(&sb, "    tcp dport 53 redirect to :%s\n", port)
+	sb.WriteString("  }\n")
+	sb.WriteString("}\n")
+	if err := os.WriteFile("/tmp/dnsguard-redirect.nft", []byte(sb.String()), 0o600); err != nil {
 		return err
 	}
 	_ = exec.Command("sudo", "-n", "nft", "delete", "table", "inet", "dnsguard").Run()
@@ -122,8 +130,15 @@ func command(name string, args ...string) *exec.Cmd {
 	return exec.Command(name, args...)
 }
 
-// ipv6LoopbackAddr: Linux'ta yönlendirme 127.0.0.1'e; ek dinleyici yok.
-func ipv6LoopbackAddr(string) string { return "" }
+// ipv6LoopbackAddr: table inet nft kuralı IPv6 53/udp-tcp sorgularını [::1]:<port>
+// adresine yönlendirir; kara delik oluşmaması için IPv6 loopback de dinlenir.
+func ipv6LoopbackAddr(listen string) string {
+	host, port, err := net.SplitHostPort(listen)
+	if err != nil || host != "127.0.0.1" || port == "" {
+		return ""
+	}
+	return net.JoinHostPort("::1", port)
+}
 
 // platformIcon: Linux tepsi (appindicator) PNG kabul eder.
 func platformIcon(png []byte) []byte { return png }

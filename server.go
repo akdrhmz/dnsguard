@@ -21,17 +21,19 @@ func startSettingsServer(app *App) {
 	mux.HandleFunc("/api/state", func(w http.ResponseWriter, r *http.Request) {
 		st := app.refresh()
 		writeJSON(w, map[string]any{
-			"version":   Version,
-			"status":    st,
-			"on":        app.IsOn(),
-			"running":   app.running,
-			"enabled":   app.enabled,
-			"config":    app.Config(),
-			"autostart": platformAutostart(),
-			"stats":     app.GetStats(),
-			"error":     app.LastError(),
-			"os":        runtime.GOOS,
-			"blocklist": app.BlocklistCount(),
+			"version":    Version,
+			"status":     st,
+			"on":         app.IsOn(),
+			"running":    app.running,
+			"enabled":    app.enabled,
+			"config":     app.Config(),
+			"autostart":  platformAutostart(),
+			"stats":      app.GetStats(),
+			"error":      app.LastError(),
+			"os":         runtime.GOOS,
+			"blocklist":  app.BlocklistCount(),
+			"cache":      app.CacheSize(),
+			"uptime_sec": int64(time.Since(app.since).Seconds()),
 		})
 	})
 
@@ -138,6 +140,27 @@ func startSettingsServer(app *App) {
 			"text":  app.BlocklistText(),
 			"count": app.BlocklistCount(),
 		})
+	})
+
+	mux.HandleFunc("/api/cache/clear", func(w http.ResponseWriter, r *http.Request) {
+		app.ClearCache()
+		writeJSON(w, map[string]any{"ok": true, "cache": app.CacheSize()})
+	})
+
+	mux.HandleFunc("/api/blocklist/add", func(w http.ResponseWriter, r *http.Request) {
+		if r.Method != http.MethodPost {
+			http.Error(w, "POST gerekli", http.StatusMethodNotAllowed)
+			return
+		}
+		var in struct {
+			Domain string `json:"domain"`
+		}
+		if err := json.NewDecoder(r.Body).Decode(&in); err != nil {
+			http.Error(w, err.Error(), http.StatusBadRequest)
+			return
+		}
+		cnt, err := app.AddBlockRule(in.Domain)
+		writeJSON(w, map[string]any{"ok": err == nil, "count": cnt, "error": errString(err)})
 	})
 
 	// Ayar penceresi: DNS'i değiştirilebilecek adaptör listesi.

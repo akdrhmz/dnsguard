@@ -38,6 +38,14 @@ func platformIcon(pngData []byte) []byte {
 
 const psSelAdapter = `$a = $null
 if ($env:DNSGUARD_ADAPTER) { $a = Get-NetAdapter -Name $env:DNSGUARD_ADAPTER -ErrorAction SilentlyContinue }
+if (-not $a) {
+  $ups = @(Get-NetAdapter | Where-Object { $_.Status -eq 'Up' -and $_.InterfaceDescription -notmatch 'Tailscale|WireGuard|Wintun|Loopback|VirtualBox|VMware|Hyper-V|WSL|ZeroTier|TAP-Windows' } | Sort-Object ifIndex)
+  foreach ($cand in $ups) {
+    $cfg = Get-NetIPConfiguration -InterfaceIndex $cand.ifIndex -ErrorAction SilentlyContinue
+    if ($cfg -and $cfg.IPv4DefaultGateway) { $a = $cand; break }
+  }
+  if (-not $a -and $ups.Count -gt 0) { $a = $ups[0] }
+}
 if (-not $a) { $a = Get-NetAdapter | Where-Object { $_.Status -eq 'Up' } | Sort-Object ifIndex | Select-Object -First 1 }
 if (-not $a) { exit 1 }`
 
@@ -179,10 +187,16 @@ func platformSetAutostart(on bool) error {
 	return nil
 }
 
+func psSingleQuote(s string) string {
+	return strings.ReplaceAll(strings.ReplaceAll(s, "\r", " "), "\n", " ")
+}
+
 func notify(title, msg string) {
+	t := strings.ReplaceAll(psSingleQuote(title), "'", "''")
+	m := strings.ReplaceAll(psSingleQuote(msg), "'", "''")
 	script := fmt.Sprintf(`[reflection.assembly]::LoadWithPartialName('System.Windows.Forms') | Out-Null; `+
 		`$n=New-Object System.Windows.Forms.NotifyIcon; $n.Icon=[System.Drawing.SystemIcons]::Information; `+
-		`$n.Visible=$true; $n.ShowBalloonTip(4000,'%s','%s',0)`, title, msg)
+		`$n.Visible=$true; $n.ShowBalloonTip(4000,'%s','%s',0)`, t, m)
 	_ = hiddenCmd("powershell", "-NoProfile", "-Command", script).Run()
 }
 

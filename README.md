@@ -7,7 +7,7 @@ Linux'ta **nftables yönlendirmesi** kullanır: kullanıcı süreçlerinin 53/ud
 yerel DoH proxy'ye çevrilir, internet ayarlarına dokunulmaz. Windows'ta adaptör DNS'i
 127.0.0.1 (ve IPv6 için ::1) yapılır.
 
-Sürüm: **0.4.0**
+Sürüm: **0.5.0**
 
 ## Hakkında
 
@@ -15,12 +15,18 @@ dnsguard, tek dosyalık bir yerel DNS reklam engelleyicidir. Amacı basit: siste
 ayarlarını elle değiştirmeden, cihazdaki tüm uygulamaların DNS sorgularını kendi
 şifreli (DoH) yukarı akışına yönlendirmek ve filtrelemek.
 
-- **Linux:** nftables OUTPUT zincirinde 53/udp-tcp'yi yerel DoH proxy'sine
-  yönlendirir (`meta skuid 0 return` ile yalnız kullanıcı trafiği); sistem
-  çözümleyicisine ve internet ayarlarına dokunmaz.
-- **Windows:** adaptör DNS'ini 127.0.0.1 yapar, sistem tepsisi simgesiyle çalışır.
-- **Arayüz:** Qt6 masaüstü ayar penceresi (Linux + Windows aynı kod; sekmeler: Durum,
-  Ayarlar, Son sorgular, Kara liste, Tanı; açık/koyu tema).
+- **Linux:** nftables OUTPUT zincirinde IPv4 ve IPv6 53/udp-tcp trafiğini yerel DoH
+  proxy'sine (`127.0.0.1:5399` ve `[::1]:5399`) yönlendirir; uygulamanın kendi bootstrap
+  ve split-DNS sorguları **DSCP CS1** ile işaretlenerek muaf tutulur (sıfır döngü,
+  sistem çözümleyicisine dokunulmaz).
+- **Split-DNS (Tailscale + Yerel Ağ):** `*.ts.net` (Tailscale MagicDNS) sorguları
+  `100.100.100.100`'e, yerel/kurumsal iç alan adları (`*.local`, `*.lan`, `*.dc`,
+  `*.home.arpa`, tek etiketli adlar ve `local_domains`) doğrudan yerel bootstrap DNS'e
+  yönlendirilir.
+- **Windows:** adaptör DNS'ini 127.0.0.1 ve ::1 yapar, sistem tepsisi simgesiyle çalışır.
+- **Arayüz:** Modern Qt6 masaüstü penceresi (Linux + Windows aynı kod; sekmeler: Genel
+  Bakış, Ayarlar, Son Sorgular [arama + filtre], Kara Liste [hızlı ekleme], Tanı & Test
+  [canlı alan adı sorgulama + panoya kopyalama]; açık/koyu tema).
 - **Yerel kara liste:** `kural.txt` — satır başına bir alan adı; kendisi + alt alan
   adları engellenir (A → 0.0.0.0, AAAA → ::). AdGuard/upstream olmadan da filtre.
 - **Sorgu günlüğü:** son 200 sorgu (ad, tip, engelli mi, kaynak, süre) pencerede.
@@ -186,7 +192,8 @@ Notlar:
 | Alan | Anlamı | Örnek |
 |---|---|---|
 | `upstream` | DoH uç noktası (`https://` zorunlu) | `https://dns.example.com/dns-query` |
-| `bootstrap` | DoH alan adını çözecek DNS sunucusu | `1.1.1.1` |
+| `bootstrap` | DoH alan adını çözecek DNS (virgülle birden çok IP veya `https://` DoH) | `192.168.1.1, 1.1.1.1` |
+| `local_domains` | Yerel/kurumsal iç DNS son ekleri (boşsa `*.local, *.lan, *.dc, *.ts.net` yerleşik) | `kurum.local, sirket.dc` |
 | `listen` | Yerel dinleme adresi | Linux `127.0.0.1:5399`, Windows `127.0.0.1:53` |
 | `panel` | AdGuard paneli adresi (tepsi menüsünde açılır, opsiyonel) | `https://adguard.example.com/` |
 | `auto_on` | Açılışta engelleme açık olsun | `true` |
@@ -218,9 +225,11 @@ gerekir.
 ## Neden nftables?
 
 Fedora'da `systemd-resolved`, bağlantı DNS'i olarak `127.0.0.1` verildiğinde bunu
-kullanmıyor ve `/etc/resolv.conf`'u kendi stub'ına geri çeviriyor. Bu yüzden DNS
-yönlendirmesi yerine paket yönlendirmesi yapılıyor; `root` (uygulamanın kendi
-bootstrap sorguları) kuraldan muaf.
+kullanmıyor ve `/etc/resolv.conf`'u kendi stub'ına geri çeviriyor. Bu yüzden sistem DNS
+ayarları yerine nftables OUTPUT yönlendirmesi kullanılır. Uygulamanın kendi bootstrap ve
+split-DNS sorguları `DSCP CS1 (0x20)` ile işaretlenir; `nftables` yalnız uygulamanın
+UID'sinden çıkan bu işaretli paketleri muaf tutar — böylece hem sonsuz döngü oluşmaz hem
+de hiçbir tarayıcı/uygulama filtreden kaçamaz.
 
 ## Derleme
 

@@ -377,6 +377,7 @@ func runTray() {
 		miSt.Disable()
 		miTog = systray.AddMenuItem("Aç", "Engellemeyi aç/kapat")
 		miTest := systray.AddMenuItem("Test et", "Proxy ve filtre çalışıyor mu")
+		miClearCache := systray.AddMenuItem("Önbelleği temizle", "Yerel DNS önbelleğini boşalt")
 		miRestart := systray.AddMenuItem("Yeniden başlat", "Proxy'i ve yönlendirmeyi tazele")
 		systray.AddSeparator()
 		miPanel := systray.AddMenuItem("AdGuard paneli", "AdGuard panelini aç")
@@ -452,6 +453,11 @@ func runTray() {
 					notify("dnsguard", trayNote)
 					refreshTray(app)
 				}()
+			case <-miClearCache.ClickedCh:
+				app.ClearCache()
+				trayNote = "DNS önbelleği temizlendi"
+				notify("dnsguard", "DNS önbelleği temizlendi")
+				refreshTray(app)
 			case <-miRestart.ClickedCh:
 				go func() {
 					miSt.SetTitle("Durum: yeniden başlatılıyor…")

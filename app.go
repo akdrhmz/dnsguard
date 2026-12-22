@@ -1,6 +1,7 @@
 package main
 
 import (
+	"context"
 	"fmt"
 	"net"
 	"net/netip"
@@ -14,7 +15,7 @@ import (
 
 // Version — uygulama sürümü (tepsi, panel ve --status çıktısında görünür).
 // const değil: derlemede `-X main.Version=...` ile test sürümü verilebilsin.
-var Version = "0.4.1"
+var Version = "0.5.0"
 
 type KV struct {
 	Name  string `json:"name"`
@@ -98,6 +99,19 @@ func (a *App) handle(w dns.ResponseWriter, r *dns.Msg) {
 		return
 	}
 
+	// Split-DNS: Tailscale MagicDNS (*.ts.net) ve yerel/kurumsal iç alan adları.
+	if splitResp, splitSrc := a.trySplitDNS(r, q); splitResp != nil {
+		out := splitResp.Copy()
+		out.Id = r.Id
+		a.mu.Lock()
+		a.queries++
+		a.lastErr = ""
+		a.mu.Unlock()
+		a.logQueryRaw(q, false, splitSrc, start)
+		_ = w.WriteMsg(out)
+		return
+	}
+
 	if cached, ok := a.cache.get(q); ok {
 		cached.Id = r.Id
 		a.count(q, cached)
@@ -155,21 +169,24 @@ func (a *App) localBlockResponse(r *dns.Msg, q dns.Question) *dns.Msg {
 }
 
 func (a *App) logQuery(q dns.Question, m *dns.Msg, source string, start time.Time) {
+	blocked := m != nil && isBlocked(m)
+	a.logQueryRaw(q, blocked, source, start)
+}
+
+func (a *App) logQueryRaw(q dns.Question, blocked bool, source string, start time.Time) {
 	if a.qlog == nil {
 		return
 	}
 	e := QEntry{
-		Time:   start,
-		Name:   q.Name,
-		Type:   dns.TypeToString[q.Qtype],
-		Source: source,
-		Ms:     time.Since(start).Milliseconds(),
+		Time:    start,
+		Name:    q.Name,
+		Type:    dns.TypeToString[q.Qtype],
+		Blocked: blocked,
+		Source:  source,
+		Ms:      time.Since(start).Milliseconds(),
 	}
 	if e.Type == "" {
 		e.Type = fmt.Sprintf("T%d", q.Qtype)
-	}
-	if m != nil {
-		e.Blocked = isBlocked(m)
 	}
 	a.qlog.add(e)
 }
@@ -311,15 +328,28 @@ func (a *App) startServer() error {
 		a.extra = append(a.extra, u, t)
 		servers = append(servers, u, t)
 	}
+	started := make(chan struct{}, len(servers))
 	for _, s := range servers {
 		s := s
+		s.NotifyStartedFunc = func() {
+			started <- struct{}{}
+		}
 		go func() {
 			if err := s.ListenAndServe(); err != nil {
-				a.setErr(fmt.Sprintf("%s: %v", s.Net, err))
+				a.setErr(fmt.Sprintf("%s (%s): %v", s.Net, s.Addr, err))
 			}
 		}()
 	}
-	time.Sleep(300 * time.Millisecond)
+	deadline := time.After(1500 * time.Millisecond)
+	ready := 0
+	for ready < len(servers) {
+		select {
+		case <-started:
+			ready++
+		case <-deadline:
+			ready = len(servers)
+		}
+	}
 	a.running = true
 	return nil
 }
@@ -487,9 +517,11 @@ func (a *App) Diag() []string {
 		fmt.Sprintf("filtre        : %s (%s)", evetHayir(blocked), bmsg),
 		fmt.Sprintf("yönlendirme   : %s", evetHayir(en)),
 		fmt.Sprintf("upstream      : %s", cfg.Upstream),
-		fmt.Sprintf("bootstrap     : %s", cfg.Bootstrap),
+		fmt.Sprintf("bootstrap     : %s", pf(cfg.Bootstrap)),
+		fmt.Sprintf("yerel alanlar : %s", pf(cfg.LocalDomains)),
 		fmt.Sprintf("açılışta açık : %s", evetHayir(autostart)),
 		fmt.Sprintf("yerel kural   : %d (%s)", a.BlocklistCount(), blocklistPath()),
+		fmt.Sprintf("önbellek      : %d kayıt", a.CacheSize()),
 		fmt.Sprintf("LAN modu      : %s", evetHayir(cfg.LAN)),
 		fmt.Sprintf("sorgu/engel   : %d / %d", stats.Queries, stats.Blocked),
 		fmt.Sprintf("son hata      : %s", nz(a.LastError())),
@@ -553,6 +585,11 @@ func (a *App) Enable() error {
 	if err := a.startServer(); err != nil {
 		return err
 	}
+	// Yönlendirme açılmadan önce DoH sunucusunun IP'sini önbelleğe al.
+	pctx, pcancel := context.WithTimeout(context.Background(), 5*time.Second)
+	a.doh.prime(pctx)
+	pcancel()
+
 	if ok, msg := a.Test(); !ok {
 		return fmt.Errorf("proxy cevap vermiyor: %s", msg)
 	}
@@ -593,6 +630,19 @@ func (a *App) Restart() error {
 	return nil
 }
 
+func (a *App) ClearCache() {
+	if a.cache != nil {
+		a.cache.clear()
+	}
+}
+
+func (a *App) CacheSize() int {
+	if a.cache == nil {
+		return 0
+	}
+	return a.cache.size()
+}
+
 // SetConfig: ayarları kaydeder, gerekirse proxy'yi yeniden başlatır.
 func (a *App) SetConfig(in Config) error {
 	wasOn := a.IsOn()
@@ -600,6 +650,7 @@ func (a *App) SetConfig(in Config) error {
 	a.cfg = in
 	a.doh = newDoHClient(in.Upstream, in.Bootstrap)
 	a.mu.Unlock()
+	a.ClearCache()
 	if err := saveConfig(in); err != nil {
 		return err
 	}
